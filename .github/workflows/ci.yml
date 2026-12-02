@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Thomas Geraghty
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  c11:
+    name: C11 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure, build, and test (CMake)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+      - name: Build and test (Make)
+        run: make BUILD_DIR=build-make test
+
+      - name: Verify DSP compile-time cap overrides & freestanding invariants
+        run: |
+          mkdir -p build-dsp
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -fno-common \
+             -ffreestanding -fno-builtin -fno-stack-protector \
+             -DLOSSLESS_FLAC_MAX_BLOCK_SIZE=4608u \
+             -DLOSSLESS_FLAC_MAX_FRAME_BYTES=65536u \
+             -DLOSSLESS_FLAC_MAX_PARTITION_ORDER=12u \
+             -DLOSSLESS_ALAC_MAX_FRAME_LENGTH=4608u \
+             -DLOSSLESS_ALAC_MAX_PACKET_BYTES=65536u \
+             -DLOSSLESS_NO_CUSTOM_SECTIONS \
+             -Iinclude -Isrc -c src/lossless_flac.c -o build-dsp/lossless_flac.o
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror -fno-common \
+             -ffreestanding -fno-builtin -fno-stack-protector \
+             -DLOSSLESS_ALAC_MAX_FRAME_LENGTH=4608u \
+             -DLOSSLESS_ALAC_MAX_PACKET_BYTES=65536u \
+             -DLOSSLESS_NO_CUSTOM_SECTIONS \
+             -Iinclude -Isrc -c src/lossless_alac.c -o build-dsp/lossless_alac.o
+          test -z "$(nm -u build-dsp/lossless_flac.o)"
+          test -z "$(nm -u build-dsp/lossless_alac.o)"
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+  fuzz:
+    name: ASan + UBSan Fuzz (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run standalone ASan + UBSan fuzzers
+        run: make CC=clang BUILD_DIR=build-fuzz FUZZ_ITERS=200000 fuzz

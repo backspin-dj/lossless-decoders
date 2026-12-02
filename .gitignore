@@ -1,0 +1,29 @@
+# Build directories
+/build/
+/build-*/
+/target/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+
+# Cargo lockfile (library crate)
+Cargo.lock
+
+# Compiled objects & archives
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.dSYM/
+
+# Editor & OS metadata
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
