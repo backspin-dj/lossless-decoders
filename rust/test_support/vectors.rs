@@ -4,7 +4,7 @@
 //! Pre-encoded real FLAC (`ffmpeg`) and ALAC (Apple `afconvert` / `ffmpeg`) test streams
 //! for self-contained default `cargo test` verification without external binaries.
 //!
-//! Streams shared with the C tests are parsed from `tests/test_vectors.h`; the rest are embedded
+//! Streams shared with the C tests are parsed from `tests/fixtures/test_vectors.h`; the rest are embedded
 //! here as whole-file hex.
 
 #![expect(
@@ -15,14 +15,14 @@
 use super::alac_stream::AlacCaf;
 use super::ffmpeg::EncodedFlac;
 
-const VECTORS_HEADER: &str = include_str!("../../tests/test_vectors.h");
+const VECTORS_HEADER: &str = include_str!("../../tests/fixtures/test_vectors.h");
 
 /// Bytes of the `alac` atom's header (size, type, version and flags) before its 24-byte config.
 const ALAC_ATOM_HEADER_BYTES: usize = 12;
 
 /// Where a vector's stream bytes come from.
 pub(crate) enum VectorSource {
-    /// The `TV_*` arrays in `tests/test_vectors.h` that start with this prefix.
+    /// The `TV_*` arrays in `tests/fixtures/test_vectors.h` that start with this prefix.
     Header(&'static str),
     /// A whole FLAC or CAF file as lowercase hex.
     FileHex(&'static str),
@@ -111,10 +111,10 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The bytes of `static const uint8_t <name>[...] = { 0x..u, ... };` in `tests/test_vectors.h`.
+/// The bytes of `static const uint8_t <name>[...] = { 0x..u, ... };` in `tests/fixtures/test_vectors.h`.
 fn header_bytes(name: &str) -> Vec<u8> {
     let body = header_array_body(name)
-        .unwrap_or_else(|| panic!("`{name}` not found in tests/test_vectors.h"));
+        .unwrap_or_else(|| panic!("`{name}` not found in tests/fixtures/test_vectors.h"));
 
     parse_c_bytes(body)
 }
@@ -144,12 +144,12 @@ fn parse_c_bytes(body: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The unsigned value of `#define <name> <number>u` in `tests/test_vectors.h`.
+/// The unsigned value of `#define <name> <number>u` in `tests/fixtures/test_vectors.h`.
 fn header_define(name: &str) -> u64 {
     let definition = format!("#define {name} ");
     let rest = &VECTORS_HEADER[VECTORS_HEADER
         .find(&definition)
-        .unwrap_or_else(|| panic!("`{name}` not found in tests/test_vectors.h"))
+        .unwrap_or_else(|| panic!("`{name}` not found in tests/fixtures/test_vectors.h"))
         + definition.len()..];
     let digits = rest
         .split_whitespace()

@@ -18,7 +18,7 @@ include = [
     "include/**/*",
     "src/**/*",
     "rust/**/*",
-    "tests/test_vectors.h",
+    "tests/fixtures/test_vectors.h",
 ]
 
 [lib]

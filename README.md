@@ -201,15 +201,15 @@ cargo test -- --ignored
 
 ### Fuzzing (Standalone & libFuzzer)
 
-Both [fuzz/fuzz_flac.c](fuzz/fuzz_flac.c) and [fuzz/fuzz_alac.c](fuzz/fuzz_alac.c) expose `LLVMFuzzerTestOneInput` and a `-DFUZZ_STANDALONE` mutational harness:
+Both [tests/fuzz/fuzz_flac.c](tests/fuzz/fuzz_flac.c) and [tests/fuzz/fuzz_alac.c](tests/fuzz/fuzz_alac.c) expose `LLVMFuzzerTestOneInput` and a `-DFUZZ_STANDALONE` mutational harness:
 
 ```sh
 # Standalone ASan + UBSan fuzzer (500,000+ iterations)
 make CC=clang FUZZ_ITERS=500000 fuzz
 
 # libFuzzer (Linux / LLVM clang)
-clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc fuzz/fuzz_flac.c src/lossless_flac.c -o fuzz_flac
-clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc fuzz/fuzz_alac.c src/lossless_alac.c -o fuzz_alac
+clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc tests/fuzz/fuzz_flac.c src/lossless_flac.c -o fuzz_flac
+clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc tests/fuzz/fuzz_alac.c src/lossless_alac.c -o fuzz_alac
 ```
 
 ### Embedded Integration & Optional TI C6000 Backend

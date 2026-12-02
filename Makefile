@@ -26,7 +26,7 @@ FUZZ_FLAC   := $(BUILD_DIR)/fuzz_flac
 FUZZ_ALAC   := $(BUILD_DIR)/fuzz_alac
 
 FUZZ_FLAGS := -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fno-common \
-              -fsanitize=address,undefined -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests
+              -fsanitize=address,undefined -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests/fixtures
 
 .PHONY: all test example fuzz clean
 
@@ -44,8 +44,8 @@ $(BUILD_DIR)/lossless_alac.o: src/lossless_alac.c include/lossless_alac.h src/lo
 $(LIB_A): $(LIB_OBJS)
 	$(AR) rcs $@ $^
 
-$(TEST_BIN): tests/test_c_api.c tests/test_vectors.h $(LIB_A) | $(BUILD_DIR)
-	$(CC) $(WARN_FLAGS) $(CFLAGS) $(CPPFLAGS) -Itests tests/test_c_api.c $(LIB_A) -o $@
+$(TEST_BIN): tests/c/test_c_api.c tests/fixtures/test_vectors.h $(LIB_A) | $(BUILD_DIR)
+	$(CC) $(WARN_FLAGS) $(CFLAGS) $(CPPFLAGS) -Itests/fixtures tests/c/test_c_api.c $(LIB_A) -o $@
 
 test: $(TEST_BIN) $(EXAMPLE_BIN)
 	$(TEST_BIN)
@@ -57,11 +57,11 @@ $(EXAMPLE_BIN): examples/decode_lossless.c $(LIB_A) | $(BUILD_DIR)
 example: $(EXAMPLE_BIN)
 	$(EXAMPLE_BIN)
 
-$(FUZZ_FLAC): fuzz/fuzz_flac.c fuzz/fuzz_common.h src/lossless_flac.c include/lossless_flac.h src/lossless_platform.h tests/test_vectors.h | $(BUILD_DIR)
-	$(CC) $(FUZZ_FLAGS) fuzz/fuzz_flac.c src/lossless_flac.c -o $@
+$(FUZZ_FLAC): tests/fuzz/fuzz_flac.c tests/fuzz/fuzz_common.h src/lossless_flac.c include/lossless_flac.h src/lossless_platform.h tests/fixtures/test_vectors.h | $(BUILD_DIR)
+	$(CC) $(FUZZ_FLAGS) tests/fuzz/fuzz_flac.c src/lossless_flac.c -o $@
 
-$(FUZZ_ALAC): fuzz/fuzz_alac.c fuzz/fuzz_common.h src/lossless_alac.c include/lossless_alac.h src/lossless_platform.h tests/test_vectors.h | $(BUILD_DIR)
-	$(CC) $(FUZZ_FLAGS) fuzz/fuzz_alac.c src/lossless_alac.c -o $@
+$(FUZZ_ALAC): tests/fuzz/fuzz_alac.c tests/fuzz/fuzz_common.h src/lossless_alac.c include/lossless_alac.h src/lossless_platform.h tests/fixtures/test_vectors.h | $(BUILD_DIR)
+	$(CC) $(FUZZ_FLAGS) tests/fuzz/fuzz_alac.c src/lossless_alac.c -o $@
 
 fuzz: $(FUZZ_FLAC) $(FUZZ_ALAC)
 	$(FUZZ_FLAC) $(FUZZ_ITERS)

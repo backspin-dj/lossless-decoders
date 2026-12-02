@@ -5,11 +5,11 @@
  * ASan + UBSan fuzz harness for lossless_flac.
  *
  * Build with libFuzzer:
- *   clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc fuzz/fuzz_flac.c src/lossless_flac.c
+ *   clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc tests/fuzz/fuzz_flac.c src/lossless_flac.c
  *
  * Build standalone mutational fuzzer:
  *   clang -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
- *         -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests fuzz/fuzz_flac.c src/lossless_flac.c
+ *         -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests/fixtures tests/fuzz/fuzz_flac.c src/lossless_flac.c
  */
 
 #define FUZZ_CODEC "FLAC"
@@ -269,7 +269,7 @@ static size_t mutate_flac_framing(uint8_t *buf, size_t len, size_t max_len) {
 }
 
 /* STREAMINFO (16..65,535-sample blocks, 192 kHz, 24-bit mono) followed by one CONSTANT frame of
- * 65,535 samples with real CRC-8 and CRC-16, so it decodes unmutated. Same frame as tests/test_c_api.c.
+ * 65,535 samples with real CRC-8 and CRC-16, so it decodes unmutated. Same frame as tests/c/test_c_api.c.
  * Byte 0 stays clear of the low bits `exercise_flac` uses to shrink the buffer, so the decode succeeds. */
 static struct seed_buf make_edge_frame_seed(void) {
     static const uint8_t stream_info[LOSSLESS_FLAC_STREAMINFO_BYTES] = {

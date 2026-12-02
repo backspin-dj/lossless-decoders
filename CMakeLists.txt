@@ -68,9 +68,9 @@ if(LOSSLESS_DECODERS_ENABLE_TRAPS AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|App
 endif()
 
 if(BUILD_TESTING)
-    add_executable(test_c_api tests/test_c_api.c)
+    add_executable(test_c_api tests/c/test_c_api.c)
     target_link_libraries(test_c_api PRIVATE lossless_decoders)
-    target_include_directories(test_c_api PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_include_directories(test_c_api PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
     set_target_properties(test_c_api PROPERTIES
         C_STANDARD 11
         C_STANDARD_REQUIRED ON

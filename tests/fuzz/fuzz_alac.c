@@ -5,11 +5,11 @@
  * ASan + UBSan fuzz harness for lossless_alac.
  *
  * Build with libFuzzer:
- *   clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc fuzz/fuzz_alac.c src/lossless_alac.c
+ *   clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc tests/fuzz/fuzz_alac.c src/lossless_alac.c
  *
  * Build standalone mutational fuzzer:
  *   clang -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
- *         -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests fuzz/fuzz_alac.c src/lossless_alac.c
+ *         -fno-omit-frame-pointer -DFUZZ_STANDALONE -Iinclude -Isrc -Itests/fixtures tests/fuzz/fuzz_alac.c src/lossless_alac.c
  */
 
 #define FUZZ_CODEC "ALAC"
