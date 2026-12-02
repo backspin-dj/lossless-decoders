@@ -2,6 +2,7 @@
 name = "backspin-lossless-decoders"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 license = "Apache-2.0"
 description = "Clean-room, zero-allocation, freestanding C11 FLAC (RFC 9639) and Apple Lossless (ALAC) decoders with safe Rust bindings"
 repository = "https://github.com/backspin-dj/lossless-decoders"

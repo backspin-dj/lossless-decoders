@@ -76,6 +76,14 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps
+
+      - name: Package check
+        run: cargo package --locked
+
   fuzz:
     name: ASan + UBSan Fuzz (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

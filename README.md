@@ -1,5 +1,10 @@
 # lossless-decoders
 
+[![Crates.io](https://img.shields.io/crates/v/backspin-lossless-decoders.svg)](https://crates.io/crates/backspin-lossless-decoders)
+[![Docs.rs](https://docs.rs/backspin-lossless-decoders/badge.svg)](https://docs.rs/backspin-lossless-decoders)
+[![CI](https://github.com/backspin-dj/lossless-decoders/actions/workflows/ci.yml/badge.svg)](https://github.com/backspin-dj/lossless-decoders/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Clean-room, zero-allocation **FLAC** (RFC 9639) and **Apple Lossless (ALAC)** frame/packet decoders written in freestanding C11, with safe Rust bindings.
 
 Built for embedded, real-time, and desktop audio pipelines (ARM, x86-64, RISC-V, MCUs, DSPs, and WebAssembly) as part of the [Backspin](https://github.com/backspin-dj) project, the library compiles cleanly with zero external runtime dependencies.
@@ -140,13 +145,15 @@ use backspin_lossless_decoders::{AlacConfig, AlacDecoder, FlacDecoder, FlacStrea
 let info = FlacStreamInfo::parse(&streaminfo_34_bytes)?;
 let mut flac = FlacDecoder::new(info);
 let frame = flac.decode_frame(&frame_bytes)?;
-let (left, right) = (flac.left(frame.block_size), flac.right(frame.block_size));
+let left = &flac.left_plane()[..frame.block_size];
+let right = &flac.right_plane()[..frame.block_size];
 
 // ALAC
-let config = AlacConfig::parse_atom(&alac_atom_bytes)?;
+let config = AlacConfig::parse(&alac_atom_bytes)?;
 let mut alac = AlacDecoder::new(config);
 let packet = alac.decode_packet(&packet_bytes)?;
-let (left, right) = (alac.left(packet.samples), alac.right(packet.samples));
+let left = &alac.left_plane()[..packet.samples];
+let right = &alac.right_plane()[..packet.samples];
 ```
 
 ## Building, Testing & Fuzzing
