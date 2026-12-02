@@ -439,10 +439,15 @@ static uint32_t lossless_flac_crc16(const uint8_t *restrict bytes, uint32_t len)
 LOSSLESS_CODE_SECTION(LOSSLESS_FLAC_CODE_SECTION)
 static uint32_t lossless_flac_check_stream_info(const struct lossless_flac_stream_info *info)
 {
-    if (info == NULL || info->min_block_size < LOSSLESS_FLAC_MIN_BLOCK_SIZE
-        || info->min_block_size > info->max_block_size || info->max_block_size > LOSSLESS_FLAC_MAX_BLOCK_SIZE
-        || info->sample_rate < LOSSLESS_FLAC_MIN_SAMPLE_RATE || info->sample_rate > LOSSLESS_FLAC_MAX_SAMPLE_RATE
-        || (info->channels != 1u && info->channels != 2u)
+    uint32_t max_block_size;
+
+    if (info == NULL) {
+        return LOSSLESS_FLAC_UNSUPPORTED;
+    }
+    max_block_size = info->max_block_size;
+    if (info->min_block_size < LOSSLESS_FLAC_MIN_BLOCK_SIZE || info->min_block_size > info->max_block_size
+        || max_block_size > LOSSLESS_FLAC_MAX_BLOCK_SIZE || info->sample_rate < LOSSLESS_FLAC_MIN_SAMPLE_RATE
+        || info->sample_rate > LOSSLESS_FLAC_MAX_SAMPLE_RATE || (info->channels != 1u && info->channels != 2u)
         || info->bits_per_sample < LOSSLESS_FLAC_MIN_BITS_PER_SAMPLE
         || info->bits_per_sample > LOSSLESS_FLAC_MAX_BITS_PER_SAMPLE) {
         return LOSSLESS_FLAC_UNSUPPORTED;
