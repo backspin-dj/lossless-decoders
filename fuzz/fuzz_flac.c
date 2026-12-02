@@ -218,7 +218,8 @@ static uint8_t fuzz_flac_crc8(const uint8_t *buf, size_t len) {
     for (size_t i = 0u; i < len; ++i) {
         crc ^= buf[i];
         for (unsigned bit = 0u; bit < 8u; ++bit) {
-            crc = (uint8_t)((crc & 0x80u) ? ((crc << 1u) ^ 0x07u) : (crc << 1u));
+            unsigned shifted = (unsigned)crc << 1u;
+            crc = (uint8_t)((crc & 0x80u) ? (shifted ^ 0x07u) : shifted);
         }
     }
     return crc;
@@ -227,9 +228,10 @@ static uint8_t fuzz_flac_crc8(const uint8_t *buf, size_t len) {
 static uint16_t fuzz_flac_crc16(const uint8_t *buf, size_t len) {
     uint16_t crc = 0u;
     for (size_t i = 0u; i < len; ++i) {
-        crc ^= (uint16_t)((uint16_t)buf[i] << 8u);
+        crc ^= (uint16_t)((unsigned)buf[i] << 8u);
         for (unsigned bit = 0u; bit < 8u; ++bit) {
-            crc = (uint16_t)((crc & 0x8000u) ? ((crc << 1u) ^ 0x8005u) : (crc << 1u));
+            unsigned shifted = (unsigned)crc << 1u;
+            crc = (uint16_t)((crc & 0x8000u) ? (shifted ^ 0x8005u) : shifted);
         }
     }
     return crc;
