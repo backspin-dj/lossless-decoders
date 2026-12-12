@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::thread;
 
-use crate::{FlacDecoder, FlacFrameInfo, FlacStreamInfo};
+use backspin_lossless_decoders::{FlacDecoder, FlacFrameInfo, FlacStreamInfo};
 
 use super::signal::Pcm;
 

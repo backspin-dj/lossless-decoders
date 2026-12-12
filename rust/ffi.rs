@@ -28,7 +28,7 @@ pub(crate) const FLAC_CONFIRM_BUDGET_BYTES: u32 = 524_288;
 pub(crate) const FLAC_CONFIRM_BUDGET_ATTEMPTS: u32 = 32;
 
 /// `struct lossless_flac_stream_info`.
-#[repr(C, align(8))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessFlacStreamInfo {
     pub(crate) total_samples: u64,
@@ -41,7 +41,7 @@ pub(crate) struct LosslessFlacStreamInfo {
 }
 
 /// `struct lossless_flac_frame_header`.
-#[repr(C, align(8))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessFlacFrameHeader {
     pub(crate) starting_sample: u64,
@@ -56,7 +56,7 @@ pub(crate) struct LosslessFlacFrameHeader {
 }
 
 /// `struct lossless_flac_frame_info`.
-#[repr(C, align(8))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessFlacFrameInfo {
     pub(crate) starting_sample: u64,
@@ -70,7 +70,7 @@ pub(crate) struct LosslessFlacFrameInfo {
 }
 
 /// `struct lossless_flac_budget`.
-#[repr(C, align(4))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessFlacBudget {
     pub(crate) bytes: u32,
@@ -151,7 +151,7 @@ pub(crate) const ALAC_STATUS_UNSUPPORTED: u32 = 3;
 pub(crate) const ALAC_STATUS_CORRUPT: u32 = 4;
 
 /// `struct lossless_alac_config`.
-#[repr(C, align(4))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessAlacConfig {
     pub(crate) frame_length: u32,
@@ -166,7 +166,7 @@ pub(crate) struct LosslessAlacConfig {
 }
 
 /// `struct lossless_alac_packet_info`.
-#[repr(C, align(4))]
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LosslessAlacPacketInfo {
     pub(crate) samples: u32,
@@ -203,12 +203,12 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-// Layout checks mirroring the `_Static_assert`s in `include/lossless_flac.h` and `include/lossless_alac.h`.
+// Layout checks mirroring the static assertions in `include/lossless_flac.h` and `include/lossless_alac.h`.
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
 
     assert!(size_of::<LosslessFlacStreamInfo>() == 24);
-    assert!(align_of::<LosslessFlacStreamInfo>() == 8);
+    assert!(align_of::<LosslessFlacStreamInfo>() == align_of::<u64>());
     assert!(offset_of!(LosslessFlacStreamInfo, sample_rate) == 8);
     assert!(offset_of!(LosslessFlacStreamInfo, min_block_size) == 12);
     assert!(offset_of!(LosslessFlacStreamInfo, max_block_size) == 14);
@@ -217,7 +217,7 @@ const _: () = {
     assert!(offset_of!(LosslessFlacStreamInfo, reserved) == 18);
 
     assert!(size_of::<LosslessFlacFrameHeader>() == 24);
-    assert!(align_of::<LosslessFlacFrameHeader>() == 8);
+    assert!(align_of::<LosslessFlacFrameHeader>() == align_of::<u64>());
     assert!(offset_of!(LosslessFlacFrameHeader, sample_rate) == 8);
     assert!(offset_of!(LosslessFlacFrameHeader, block_size) == 12);
     assert!(offset_of!(LosslessFlacFrameHeader, header_bytes) == 14);
@@ -225,7 +225,7 @@ const _: () = {
     assert!(offset_of!(LosslessFlacFrameHeader, reserved) == 19);
 
     assert!(size_of::<LosslessFlacFrameInfo>() == 24);
-    assert!(align_of::<LosslessFlacFrameInfo>() == 8);
+    assert!(align_of::<LosslessFlacFrameInfo>() == align_of::<u64>());
     assert!(offset_of!(LosslessFlacFrameInfo, bytes_consumed) == 8);
     assert!(offset_of!(LosslessFlacFrameInfo, sample_rate) == 12);
     assert!(offset_of!(LosslessFlacFrameInfo, block_size) == 16);
@@ -233,10 +233,11 @@ const _: () = {
     assert!(offset_of!(LosslessFlacFrameInfo, reserved) == 21);
 
     assert!(size_of::<LosslessFlacBudget>() == 8);
-    assert!(align_of::<LosslessFlacBudget>() == 4);
+    assert!(align_of::<LosslessFlacBudget>() == align_of::<u32>());
+    assert!(offset_of!(LosslessFlacBudget, attempts) == 4);
 
     assert!(size_of::<LosslessAlacConfig>() == 16);
-    assert!(align_of::<LosslessAlacConfig>() == 4);
+    assert!(align_of::<LosslessAlacConfig>() == align_of::<u32>());
     assert!(offset_of!(LosslessAlacConfig, sample_rate) == 4);
     assert!(offset_of!(LosslessAlacConfig, max_run) == 8);
     assert!(offset_of!(LosslessAlacConfig, bit_depth) == 10);
@@ -244,7 +245,8 @@ const _: () = {
     assert!(offset_of!(LosslessAlacConfig, reserved) == 15);
 
     assert!(size_of::<LosslessAlacPacketInfo>() == 16);
-    assert!(align_of::<LosslessAlacPacketInfo>() == 4);
+    assert!(align_of::<LosslessAlacPacketInfo>() == align_of::<u32>());
+    assert!(offset_of!(LosslessAlacPacketInfo, bytes_consumed) == 4);
     assert!(offset_of!(LosslessAlacPacketInfo, channels) == 8);
     assert!(offset_of!(LosslessAlacPacketInfo, reserved) == 11);
 };

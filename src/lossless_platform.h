@@ -6,7 +6,7 @@
 /**
  * Thin compiler/architecture seam for the portable C11 lossless decoders (`lossless_flac.c`, `lossless_alac.c`).
  * Compiles cleanly under strict host C11 (`clang`/`gcc` `-pedantic -Werror`, with signed-overflow, divide-by-zero and
- * shift sanitizer traps) and TI C6000 CGT (`cl6x -mv6740 --abi=eabi -O3 --c11 --interrupt_threshold=1000`).
+ * shift sanitizer traps) and TI C6000 CGT (`cl6x --abi=eabi -O3 --c11 --interrupt_threshold=1000`).
  *
  * Every arithmetic helper is free of undefined behaviour: no signed overflow, no left shift of a negative value, and no
  * shift by the operand's width or more. No helper shifts a 64-bit value by a variable count, which `cl6x` turns into a
@@ -20,6 +20,7 @@
 #ifndef LOSSLESS_PLATFORM_H
 #define LOSSLESS_PLATFORM_H
 
+#include <limits.h>
 #include <stdint.h>
 
 /** Two-stage pragma so macro arguments expand before `_Pragma` stringizes them. */
@@ -117,7 +118,7 @@ static inline uint32_t lossless_lmbd1(uint32_t x)
     if (x == 0u) {
         return 32u;
     }
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && UINT_MAX == 0xffffffffu
     return (uint32_t)__builtin_clz(x);
 #else
     {

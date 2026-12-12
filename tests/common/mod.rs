@@ -4,6 +4,10 @@
 //! Shared test fixtures for FLAC and ALAC verification: deterministic PCM, embedded pre-encoded
 //! streams, hand-built frame/packet builders, and optional `ffmpeg` / macOS `afconvert` oracles.
 #![deny(unsafe_code)]
+#![expect(
+    dead_code,
+    reason = "Shared test helpers used across separate FLAC and ALAC integration test crates"
+)]
 
 pub(crate) mod alac_builder;
 pub(crate) mod alac_stream;

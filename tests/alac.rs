@@ -7,18 +7,21 @@
 //!   filler/data elements, small `kb`, 8,192 / 16,384 / 65,535-sample packets, high sample rates).
 //! - Ignored differential oracle tests (`cargo test -- --ignored`) verifying 0-bit parity against
 //!   live `ffmpeg` and macOS `/usr/bin/afconvert`.
+#![cfg(feature = "alloc")]
 #![deny(unsafe_code)]
 
-use crate::test_support::alac_builder::{
+mod common;
+
+use backspin_lossless_decoders::{AlacConfig, AlacDecoder, AlacPacketInfo, AlacPlanes};
+use common::alac_builder::{
     AlacParams, ChannelSpec, ElementBody, EncodeOptions, PacketSpec, Prefix, audio_tag,
     encode_packet, wrap,
 };
-use crate::test_support::alac_stream::{
+use common::alac_stream::{
     AlacCaf, decode_afconvert, decode_ffmpeg, encode_afconvert, encode_ffmpeg,
 };
-use crate::test_support::signal::{Pcm, WaveSpec, XorShift32, fnv1a_i32};
-use crate::test_support::vectors::ALAC_VECTORS;
-use crate::{AlacConfig, AlacDecoder, AlacPacketInfo, AlacPlanes};
+use common::signal::{Pcm, WaveSpec, XorShift32, fnv1a_i32};
+use common::vectors::ALAC_VECTORS;
 
 /// What the PCM a case encodes looks like.
 #[derive(Clone, Copy, Debug)]
@@ -994,5 +997,103 @@ fn should_match_the_oracles_for_random_residuals_that_wrap() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn should_decode_kb_1_and_kb_31_compressed_streams_exactly() {
+    for kb in [1_u8, 31] {
+        let params = AlacParams {
+            kb,
+            ..AlacParams::new(512, 16, 2, 44_100)
+        };
+        let pcm = Pcm::music(44_100, 2, 16, 512 * 2 + 17, 77 + u32::from(kb));
+        let frames = pcm.stereo_frames();
+        let packets = frames
+            .chunks(512)
+            .map(|chunk| encode_packet(&params, chunk, &EncodeOptions::new()).build(&params))
+            .collect();
+        let caf = AlacCaf::new(&params, packets, frames.len() as u64);
+
+        let (samples, _) = decode_caf(&caf);
+
+        assert_samples(&format!("kb={kb}"), "the PCM", &samples, &pcm.samples);
+    }
+}
+
+#[test]
+fn should_decode_mix_bits_0_and_31_and_allow_mix_bits_32_when_unmixed() {
+    let cases = [
+        ("mix_bits=0, mix_res=1", 0_u8, 1_i8),
+        ("mix_bits=31, mix_res=1", 31_u8, 1_i8),
+        ("mix_bits=32, mix_res=0 (unmixed)", 32_u8, 0_i8),
+    ];
+
+    for (name, mix_bits, mix_res) in cases {
+        let params = AlacParams::new(512, 16, 2, 48_000);
+        let pcm = Pcm::music(48_000, 2, 16, 512 + 33, 88);
+        let frames = pcm.stereo_frames();
+        let options = EncodeOptions {
+            mix_bits,
+            mix_res,
+            ..EncodeOptions::new()
+        };
+        let packets = frames
+            .chunks(512)
+            .map(|chunk| encode_packet(&params, chunk, &options).build(&params))
+            .collect();
+        let caf = AlacCaf::new(&params, packets, frames.len() as u64);
+
+        let (samples, _) = decode_caf(&caf);
+
+        assert_samples(name, "the PCM", &samples, &pcm.samples);
+    }
+}
+
+#[test]
+fn should_decode_24_bit_verbatim_mono_and_stereo_packets_exactly() {
+    for (channels, bytes_shifted) in [(1_u8, 0_u8), (2, 0), (2, 2)] {
+        let params = AlacParams::new(256, 24, channels, 96_000);
+        let pcm = Pcm::noise(96_000, channels, 24, 64, 123).with_full_scale_extremes();
+        let frames = pcm.stereo_frames();
+        let spec = PacketSpec {
+            prefix: Vec::new(),
+            tag: audio_tag(channels),
+            unused: 0,
+            num_samples: Some(frames.len() as u32),
+            body: ElementBody::Verbatim {
+                bytes_shifted,
+                samples: frames,
+            },
+        };
+        let payload = spec.build(&params);
+        let config = AlacConfig::parse(&params.atom()).expect("valid 24-bit atom");
+        let mut decoder = AlacDecoder::new(config);
+
+        let info = decoder
+            .decode_packet(&payload)
+            .expect("24-bit verbatim packet decodes");
+
+        assert_eq!(info.samples, 64);
+        assert_eq!(info.bit_depth, 24);
+        assert_eq!(info.channels, channels);
+        assert!(info.escaped);
+
+        let mut interleaved = Vec::with_capacity(64 * usize::from(channels));
+
+        for i in 0..info.samples {
+            interleaved.push(decoder.left_plane()[i]);
+
+            if channels == 2 {
+                interleaved.push(decoder.right_plane()[i]);
+            }
+        }
+
+        assert_samples(
+            &format!("24-bit verbatim ch={channels} bytes_shifted={bytes_shifted}"),
+            "the PCM",
+            &interleaved,
+            &pcm.samples,
+        );
     }
 }

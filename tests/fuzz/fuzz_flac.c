@@ -122,12 +122,32 @@ static void exercise_flac(const struct lossless_flac_stream_info *info, const ui
     struct lossless_flac_frame_info frame_info;
     uint32_t dec_st =
         lossless_flac_decode_frame(info, frame_bytes, frame_len, ch0, ch1, cap, &frame_info);
+    if (hdr_st != LOSSLESS_FLAC_OK) {
+        if (dec_st != hdr_st) {
+            fuzz_abort("decode_frame disagreed with parse_frame_header failure");
+        }
+        for (uint32_t i = 0u; i < cap; ++i) {
+            if (ch0[i] != 0x5a5a5a5a || (ch1 != NULL && ch1[i] != 0x5a5a5a5a)) {
+                fuzz_abort("plane modified despite frame header failure");
+            }
+        }
+    } else if ((uint32_t)hdr.block_size > cap) {
+        if (dec_st != LOSSLESS_FLAC_BUFFER_TOO_SMALL) {
+            fuzz_abort("block_size > capacity did not return LOSSLESS_FLAC_BUFFER_TOO_SMALL");
+        }
+    }
     if (dec_st == LOSSLESS_FLAC_OK) {
-        if (frame_info.bytes_consumed == 0u || frame_info.bytes_consumed > frame_len ||
-            frame_info.block_size == 0u || frame_info.block_size > cap ||
-            frame_info.block_size > info->max_block_size || frame_info.channels != info->channels ||
+        if (hdr_st != LOSSLESS_FLAC_OK || frame_info.starting_sample != hdr.starting_sample ||
+            frame_info.sample_rate != hdr.sample_rate || frame_info.block_size != hdr.block_size ||
+            frame_info.channels != hdr.channels ||
+            frame_info.bits_per_sample != hdr.bits_per_sample ||
+            frame_info.blocking_strategy != hdr.blocking_strategy ||
+            frame_info.bytes_consumed < (uint32_t)hdr.header_bytes + 2u ||
+            frame_info.bytes_consumed > frame_len || frame_info.block_size == 0u ||
+            frame_info.block_size > cap || frame_info.block_size > info->max_block_size ||
+            frame_info.channels != info->channels ||
             frame_info.bits_per_sample != info->bits_per_sample) {
-            fuzz_abort("decoded FLAC frame_info out of bounds");
+            fuzz_abort("decoded FLAC frame_info out of bounds or disagreed with header");
         }
         check_decoded_samples(ch0, frame_info.block_size, frame_info.bits_per_sample);
         if (ch1 != NULL) {
@@ -163,6 +183,10 @@ static void exercise_flac(const struct lossless_flac_stream_info *info, const ui
         lossless_flac_confirm_frame(info, frame_bytes, frame_len, &budget, ch0, ch1, cap);
     if (confirm_st > LOSSLESS_FLAC_BUFFER_TOO_SMALL) {
         fuzz_abort("confirm_frame returned an unknown status");
+    }
+    if (dec_st == LOSSLESS_FLAC_OK && frame_info.bytes_consumed <= before.bytes &&
+        confirm_st != LOSSLESS_FLAC_OK) {
+        fuzz_abort("confirm_frame rejected a frame that decode_frame accepted within budget");
     }
     check_budget_not_increased(&before, &budget);
 
@@ -237,9 +261,9 @@ static uint16_t fuzz_flac_crc16(const uint8_t *buf, size_t len) {
     return crc;
 }
 
-/* A false-sync prefix for the recovery path, a planted sync word, and occasionally a repaired header
- * CRC-8 at a plausible header length (6..15) so mutations to frame-header fields (block size, channel
- * assignment, bit depth, sample rate) bypass CRC-8 and exercise subframe decoders directly. */
+/* A false-sync prefix for the recovery path, a planted sync word, and occasionally a repaired
+ * header CRC-8 (at a plausible header length 6..15) and footer CRC-16 so mutations to frame headers
+ * and subframe bodies bypass checksum rejection and deeply exercise prediction and decorrelation. */
 static size_t mutate_flac_framing(uint8_t *buf, size_t len, size_t max_len) {
     if (rng_next() % 10u == 0u && len + 16u <= max_len) {
         size_t pfx = 1u + (size_t)(rng_next() % 16u);
@@ -258,11 +282,22 @@ static size_t mutate_flac_framing(uint8_t *buf, size_t len, size_t max_len) {
         buf[pos] = 0xffu;
         buf[pos + 1u] = (uint8_t)(0xf8u | (rng_next() & 1u));
     }
-    if ((rng_next() & 3u) == 0u && len >= 8u) {
+    if (len >= 8u) {
         size_t hdr_start = (len >= 42u && buf[34] == 0xffu) ? 34u : (buf[1] == 0xffu ? 1u : 0u);
-        size_t hdr_body = 5u + (size_t)(rng_next() % 10u);
-        if (hdr_start + hdr_body < len) {
-            buf[hdr_start + hdr_body] = fuzz_flac_crc8(buf + hdr_start, hdr_body);
+
+        if ((rng_next() & 3u) == 0u) {
+            size_t hdr_body = 5u + (size_t)(rng_next() % 10u);
+            if (hdr_start + hdr_body < len) {
+                buf[hdr_start + hdr_body] = fuzz_flac_crc8(buf + hdr_start, hdr_body);
+            }
+        }
+        if ((rng_next() & 3u) == 0u && len >= hdr_start + 8u) {
+            size_t avail = len - hdr_start;
+            size_t frame_len =
+                (rng_next() & 1u) == 0u ? avail : (8u + (size_t)(rng_next() % (avail - 7u)));
+            uint16_t crc16 = fuzz_flac_crc16(buf + hdr_start, frame_len - 2u);
+            buf[hdr_start + frame_len - 2u] = (uint8_t)(crc16 >> 8u);
+            buf[hdr_start + frame_len - 1u] = (uint8_t)(crc16 & 0xffu);
         }
     }
     return len;
@@ -296,8 +331,53 @@ static struct seed_buf make_edge_frame_seed(void) {
     return make_concat_seed(stream_info, sizeof(stream_info), frame, sizeof(frame));
 }
 
+/* Variable-blocksize (0xfff9) 24-bit mono 48 kHz frame with 7-byte sample number (1<<35) and
+ * Rice2 escaped partition (raw_bits=16). */
+static struct seed_buf make_variable_rice2_seed(void) {
+    static const uint8_t stream_info[LOSSLESS_FLAC_STREAMINFO_BYTES] = {
+        0x00u, 0x10u, 0x10u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x0bu, 0xb8u,
+        0x01u, 0x70u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    static const uint8_t frame[] = {
+        0xffu, 0xf9u, 0x6au, 0x0cu, 0xfeu, 0x88u, 0x80u, 0x80u, 0x80u, 0x80u, 0x80u, 0x0fu, 0x6au,
+        0x10u, 0x43u, 0xf0u, 0xfeu, 0x0cu, 0xfeu, 0x70u, 0xfeu, 0xd4u, 0xffu, 0x38u, 0xffu, 0x9cu,
+        0x00u, 0x00u, 0x00u, 0x64u, 0x00u, 0xc8u, 0x01u, 0x2cu, 0x01u, 0x90u, 0x01u, 0xf4u, 0x02u,
+        0x58u, 0x02u, 0xbcu, 0x03u, 0x20u, 0x03u, 0x84u, 0x03u, 0xe8u, 0x4fu, 0xf9u,
+    };
+    return make_concat_seed(stream_info, sizeof(stream_info), frame, sizeof(frame));
+}
+
+/* 16-sample 16-bit stereo 44.1 kHz mid-side frame with LPC order 1 + 1 wasted bit on ch0 and
+ * CONSTANT on side ch1. */
+static struct seed_buf make_mid_side_lpc_wasted_seed(void) {
+    static const uint8_t stream_info[LOSSLESS_FLAC_STREAMINFO_BYTES] = {
+        0x00u, 0x10u, 0x00u, 0x80u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x0au, 0xc4u,
+        0x42u, 0xf0u, 0x00u, 0x00u, 0x00u, 0x10u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    static const uint8_t frame[] = {
+        0xffu, 0xf8u, 0x69u, 0xa8u, 0x00u, 0x0fu, 0x78u, 0x41u, 0x80u, 0x64u, 0x70u, 0x00u, 0x80u,
+        0x52u, 0x49u, 0x24u, 0x92u, 0x49u, 0x24u, 0x00u, 0x00u, 0x01u, 0x00u, 0x72u, 0x32u,
+    };
+    return make_concat_seed(stream_info, sizeof(stream_info), frame, sizeof(frame));
+}
+
+/* 1-sample 24-bit mono 48 kHz VERBATIM frame. */
+static struct seed_buf make_single_sample_seed(void) {
+    static const uint8_t stream_info[LOSSLESS_FLAC_STREAMINFO_BYTES] = {
+        0x00u, 0x10u, 0x10u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x0bu, 0xb8u,
+        0x01u, 0x70u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    static const uint8_t frame[] = {
+        0xffu, 0xf8u, 0x6au, 0x0cu, 0x00u, 0x00u, 0x8cu, 0x02u, 0x7fu, 0xffu, 0xffu, 0x7bu, 0x82u,
+    };
+    return make_concat_seed(stream_info, sizeof(stream_info), frame, sizeof(frame));
+}
+
 int main(int argc, char **argv) {
-    struct seed_buf seeds[9];
+    struct seed_buf seeds[12];
     seeds[0] = make_concat_seed(TV_FLAC_16B_STEREO_44K_LPC_SI, sizeof(TV_FLAC_16B_STEREO_44K_LPC_SI),
                                 TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
                                 sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO));
@@ -321,6 +401,9 @@ int main(int argc, char **argv) {
     seeds[7] = make_prefix_seed(3u, TV_FLAC_16B_MONO_22K_WASTED8_AUDIO,
                                 sizeof(TV_FLAC_16B_MONO_22K_WASTED8_AUDIO));
     seeds[8] = make_edge_frame_seed();
+    seeds[9] = make_variable_rice2_seed();
+    seeds[10] = make_mid_side_lpc_wasted_seed();
+    seeds[11] = make_single_sample_seed();
 
     static const uint8_t interesting[] = {0x00u, 0x01u, 0x7fu, 0x80u, 0xfeu, 0xffu, 0xf8u, 0xf9u};
     const struct fuzz_driver driver = {

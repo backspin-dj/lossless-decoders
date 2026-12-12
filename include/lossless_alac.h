@@ -21,6 +21,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifndef LOSSLESS_ALAC_MAX_FRAME_LENGTH
 /** Largest `frame_length` accepted (default 65,535 samples per channel). */
 #define LOSSLESS_ALAC_MAX_FRAME_LENGTH 65535u
@@ -109,12 +113,12 @@ uint32_t lossless_alac_parse_atom(const uint8_t *atom, uint32_t atom_len, struct
 /**
  * Decodes the packet payload at `payload[0..payload_len]` (at most `LOSSLESS_ALAC_MAX_PACKET_BYTES`) into `out_ch0`
  * (and `out_ch1` for stereo; it may be NULL for mono), using `shift_buf` for a 24-bit stream's shifted-off low bytes
- * (it may be NULL for 16-bit streams). Every buffer holds `buffer_capacity` samples, which must be at least
- * `cfg->frame_length`: a smaller capacity, or a packet specifying more samples than either, is refused before any
- * sample is written. Filler and data elements before the audio element are skipped; decoding stops once the audio
- * element is complete. On `LOSSLESS_ALAC_OK` the planes hold the left and right (or mono) samples wrapped to
- * `cfg->bit_depth`, and `*out_info` describes what was decoded; on any other status the planes' contents are
- * unspecified and `*out_info` is untouched.
+ * (it may be NULL for 16-bit streams). `out_ch0`, `out_ch1`, and `shift_buf` must not overlap. Every buffer holds
+ * `buffer_capacity` samples, which must be at least `cfg->frame_length`: a smaller capacity, or a packet specifying
+ * more samples than either, is refused before any sample is written. Filler and data elements before the audio element
+ * are skipped; decoding stops once the audio element is complete. On `LOSSLESS_ALAC_OK` the planes hold the left and
+ * right (or mono) samples wrapped to `cfg->bit_depth`, and `*out_info` describes what was decoded; on any other status
+ * the planes' contents are unspecified and `*out_info` is untouched.
  */
 uint32_t lossless_alac_decode_packet(const struct lossless_alac_config *cfg, const uint8_t *payload,
                                      uint32_t payload_len, int32_t *out_ch0, int32_t *out_ch1, uint32_t *shift_buf,
@@ -129,20 +133,36 @@ uint32_t lossless_alac_decode_packet(const struct lossless_alac_config *cfg, con
 uint32_t lossless_alac_packet_samples(const struct lossless_alac_config *cfg, const uint8_t *payload,
                                       uint32_t payload_len, uint32_t *samples_out);
 
-_Static_assert(LOSSLESS_ALAC_MAX_FRAME_LENGTH >= 1u && LOSSLESS_ALAC_MAX_FRAME_LENGTH <= 0x0fffffffu,
-               "lossless_alac_max_frame_length_range");
-_Static_assert(LOSSLESS_ALAC_MAX_PACKET_BYTES >= 64u && LOSSLESS_ALAC_MAX_PACKET_BYTES <= (UINT32_MAX / 8u),
-               "lossless_alac_max_packet_bytes_range");
-_Static_assert(sizeof(struct lossless_alac_config) == 16u, "lossless_layout_check_alac_config");
-_Static_assert(offsetof(struct lossless_alac_config, sample_rate) == 4u, "lossless_layout_check_alac_config_rate");
-_Static_assert(offsetof(struct lossless_alac_config, max_run) == 8u, "lossless_layout_check_alac_config_max_run");
-_Static_assert(offsetof(struct lossless_alac_config, bit_depth) == 10u, "lossless_layout_check_alac_config_depth");
-_Static_assert(offsetof(struct lossless_alac_config, kb) == 14u, "lossless_layout_check_alac_config_kb");
-_Static_assert(offsetof(struct lossless_alac_config, reserved) == 15u, "lossless_layout_check_alac_config_reserved");
-_Static_assert(sizeof(struct lossless_alac_packet_info) == 16u, "lossless_layout_check_alac_packet_info");
-_Static_assert(offsetof(struct lossless_alac_packet_info, channels) == 8u,
-               "lossless_layout_check_alac_packet_info_channels");
-_Static_assert(offsetof(struct lossless_alac_packet_info, reserved) == 11u,
-               "lossless_layout_check_alac_packet_info_reserved");
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define LOSSLESS_ALAC_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define LOSSLESS_ALAC_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+LOSSLESS_ALAC_STATIC_ASSERT(LOSSLESS_ALAC_MAX_FRAME_LENGTH >= 1u && LOSSLESS_ALAC_MAX_FRAME_LENGTH <= 0x0fffffffu,
+                            "lossless_alac_max_frame_length_range");
+LOSSLESS_ALAC_STATIC_ASSERT(LOSSLESS_ALAC_MAX_PACKET_BYTES >= 64u && LOSSLESS_ALAC_MAX_PACKET_BYTES <= (UINT32_MAX / 8u),
+                            "lossless_alac_max_packet_bytes_range");
+LOSSLESS_ALAC_STATIC_ASSERT(sizeof(struct lossless_alac_config) == 16u, "lossless_layout_check_alac_config");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_config, sample_rate) == 4u,
+                            "lossless_layout_check_alac_config_rate");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_config, max_run) == 8u,
+                            "lossless_layout_check_alac_config_max_run");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_config, bit_depth) == 10u,
+                            "lossless_layout_check_alac_config_depth");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_config, kb) == 14u, "lossless_layout_check_alac_config_kb");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_config, reserved) == 15u,
+                            "lossless_layout_check_alac_config_reserved");
+LOSSLESS_ALAC_STATIC_ASSERT(sizeof(struct lossless_alac_packet_info) == 16u, "lossless_layout_check_alac_packet_info");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_packet_info, channels) == 8u,
+                            "lossless_layout_check_alac_packet_info_channels");
+LOSSLESS_ALAC_STATIC_ASSERT(offsetof(struct lossless_alac_packet_info, reserved) == 11u,
+                            "lossless_layout_check_alac_packet_info_reserved");
+
+#undef LOSSLESS_ALAC_STATIC_ASSERT
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

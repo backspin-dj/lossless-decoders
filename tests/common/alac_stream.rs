@@ -188,8 +188,8 @@ fn write_varint(out: &mut Vec<u8>, value: usize) {
     out.extend(groups.into_iter().rev());
 }
 
-/// A unique scratch file in `OUT_DIR`, removed when dropped so a panicking oracle test leaves
-/// nothing behind.
+/// A unique scratch file in the system temporary directory, removed when dropped so a panicking
+/// oracle test leaves nothing behind.
 struct TempFile {
     path: PathBuf,
 }
@@ -198,7 +198,7 @@ impl TempFile {
     /// A path ending with `extension`; the file itself is created by whoever writes to it.
     fn new(extension: &str) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = PathBuf::from(env!("OUT_DIR")).join("alac-oracle");
+        let dir = std::env::temp_dir().join("backspin-lossless-decoders-alac-oracle");
         std::fs::create_dir_all(&dir).expect("the oracle's folder is made");
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
 

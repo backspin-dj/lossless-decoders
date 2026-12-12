@@ -5,17 +5,18 @@
 [![CI](https://github.com/backspin-dj/lossless-decoders/actions/workflows/ci.yml/badge.svg)](https://github.com/backspin-dj/lossless-decoders/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Clean-room, zero-allocation **FLAC** (RFC 9639) and **Apple Lossless (ALAC)** frame/packet decoders written in freestanding C11, with safe Rust bindings.
+Clean-room, zero-allocation **FLAC** (RFC 9639) and **Apple Lossless (ALAC)** frame/packet decoders written in freestanding C11, with safe `#![no_std]` Rust bindings.
 
 Built for embedded, real-time, and desktop audio pipelines (ARM, x86-64, RISC-V, MCUs, DSPs, and WebAssembly) as part of the [Backspin](https://github.com/backspin-dj) project, the library compiles cleanly with zero external runtime dependencies.
 
 ## Key Properties
 
 - **Freestanding C11 (`-ffreestanding -fno-builtin`)** - zero heap allocations, zero mutable globals (fully reentrant), zero runtime integer division, and zero `memcpy`/`memset` or `libc` symbol dependencies.
+- **`#![no_std]` Rust bindings** - default `alloc` feature provides convenience `FlacDecoder` / `AlacDecoder` types owning heap-allocated planes; disable default features (`default-features = false`) for strict zero-allocation decoding directly into caller-owned `FlacPlanes` / `AlacPlanes`.
 - **Caller-owned bounds-checked buffers** - both FLAC and ALAC validate headers and `buffer_capacity` before writing a single sample, allowing constrained targets to cap RAM at 4,096 or 4,608 samples without allocating for 65,535-sample streams.
-- **UB-hardened** - built and tested with `-std=c11 -Wall -Wextra -Wpedantic -Werror -fno-common` and `-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift -fsanitize-undefined-trap-on-error`, plus 1,000,000+ ASan + UBSan fuzz iterations with zero findings.
+- **UB-hardened** - built and tested with `-std=c11 -Wall -Wextra -Wpedantic -Werror -fno-common` and `-fsanitize=signed-integer-overflow,integer-divide-by-zero,shift` in trap mode (`-fsanitize-trap=signed-integer-overflow,integer-divide-by-zero,shift` on Clang, `-fsanitize-undefined-trap-on-error` on GCC), plus 1,000,000+ ASan + UBSan fuzz iterations with zero findings.
 - **0-bit exact** - bit-for-bit identical PCM against `ffmpeg` (FLAC & ALAC) and Apple `afconvert` (ALAC).
-- **Portable C11 with lightweight compiler intrinsics** - uses GCC/Clang `__builtin_clz` (`CLZ`/`LZCNT`) when available, a pure C11 fallback for any other compiler, and an optional TI C6000 DSP backend (`__TI_COMPILER_VERSION__`) with interrupt-safe loops and overridable linker section macros.
+- **Portable C11 with lightweight compiler intrinsics** - uses GCC/Clang `__builtin_clz` (`CLZ`/`LZCNT`) when available on 32-bit `int` targets, a pure C11 fallback for any other compiler, and an optional TI C6000 DSP backend (`__TI_COMPILER_VERSION__`) with interrupt-safe loops and overridable linker section macros.
 
 ## Supported Formats & Compile-Time Caps
 
@@ -24,11 +25,11 @@ Built for embedded, real-time, and desktop audio pipelines (ARM, x86-64, RISC-V,
 | Feature | FLAC (`lossless_flac.h`) | ALAC (`lossless_alac.h`) |
 | --- | --- | --- |
 | Channels | Mono (1) or Stereo (2) | Mono (1) or Stereo (2) |
-| Bit depth | 4–24 bits per sample | 16 or 24 bits per sample |
-| Sample rate | 1–655,350 Hz (all RFC 9639 table & header-coded rates) | 8,000–384,000 Hz |
-| Block / frame size | `STREAMINFO` requires `min_block_size >= 16`; frames hold 1–65,535 samples | 1–65,535 samples |
-| Predictors | CONSTANT, VERBATIM, FIXED (0–4), LPC (1–32) | Verbatim (escape), LPC orders 0–31 (incl. order 31 diff) |
-| Entropy coding | Rice & Rice2 (order 0–15, escape & 0-bit partitions) | Adaptive Golomb-Rice (incl. zero-run & escape) |
+| Bit depth | 4-24 bits per sample | 16 or 24 bits per sample |
+| Sample rate | 1-655,350 Hz (all RFC 9639 table & header-coded rates) | 8,000-384,000 Hz |
+| Block / frame size | `STREAMINFO` requires `min_block_size >= 16`; frames hold 1-65,535 samples | 1-65,535 samples |
+| Predictors | CONSTANT, VERBATIM, FIXED (0-4), LPC (1-32) | Verbatim (escape), LPC orders 0-31 (incl. order 31 diff) |
+| Entropy coding | Rice & Rice2 (order 0-15, escape & 0-bit partitions) | Adaptive Golomb-Rice (incl. zero-run & escape) |
 | Stereo modes | Independent, left-side, right-side, mid-side | Independent, mid-side interchannel decorrelation |
 | Extras | Wasted bits, CRC-8 & CRC-16, budgeted resync/confirmation | 24-bit shifted low bytes, FILL/DSE skipping, `packet_samples` probe |
 
@@ -52,13 +53,13 @@ All resource caps default to the full format maximums and may be overridden with
 
 ### Explicit Non-Goals
 
-- **No multichannel (>2 channels)** - streams with 3–8 channels return `UNSUPPORTED`.
-- **No container demuxer** - callers supply raw FLAC `STREAMINFO`/frames or MP4/CAF `alac` atoms and packets.
+- **No multichannel (>2 channels)** - streams with 3-8 channels return `UNSUPPORTED`.
+- **No container demuxer** - callers supply raw FLAC `STREAMINFO`/frames or MP4 `alac` atoms (36-40 bytes; for CAF streams, wrap the 24-byte `ALACSpecificConfig` from `kuki` in a 36-byte `alac` box) and raw packets.
 - **No streaming MD5 verification** - FLAC frames are verified per-frame via CRC-8 and CRC-16; whole-stream MD5 hashing is left to the caller.
 
 ## Memory Footprint
 
-Measured on TI TMS320C674x with TI CGT 8.5 (`cl6x -mv6740 -O3`):
+Measured on a 32-bit fixed-point embedded DSP target (TI C6000 CGT 8.5, `-O3`):
 
 | Component | `.text` | Static Insns | `.const` | Mutable Globals | Heap |
 | --- | --- | --- | --- | --- | --- |
@@ -75,8 +76,8 @@ Measured on TI TMS320C674x with TI CGT 8.5 (`cl6x -mv6740 -O3`):
 
 ## Accuracy & Embedded Benchmark Example
 
-- **Accuracy**: **0-bit exact** against `ffmpeg` (FLAC compression levels 0–12, all FIXED/LPC orders 1–32, all stereo modes, 8–192 kHz, >4,608-sample blocks; ALAC verbatim and LPC orders 1–30) and Apple `/usr/bin/afconvert` (ALAC 16-bit & 24-bit, mono & stereo, 44.1–96 kHz, zero-run silence, FILL/DSE elements).
-- **Reference Embedded Hardware Benchmark (TMS320C6747 DSP @ 451.584 MHz)**:
+- **Accuracy**: **0-bit exact** against `ffmpeg` (FLAC compression levels 0-12, all FIXED/LPC orders 1-32, all stereo modes, 8-192 kHz, >4,608-sample blocks; ALAC verbatim and LPC orders 1-30) and Apple `/usr/bin/afconvert` (ALAC 16-bit & 24-bit, mono & stereo, 44.1-96 kHz, zero-run silence, FILL/DSE elements).
+- **Reference Embedded Hardware Benchmark (32-bit fixed-point embedded DSP)**:
   - **Dynamic instructions / frame**: FLAC 16-bit stereo (4,608 samples) ~241k mean / ~495k active; ALAC 16-bit stereo (4,096 samples) ~931k mean.
 
 | Codec & Format | Frame / Packet Size | Mean Decode Time | Interrupt Hold-Offs (`DINT`/`RINT`) |
@@ -110,7 +111,7 @@ if (lossless_flac_parse_stream_info(streaminfo_bytes, 34u, &flac_info) == LOSSLE
     }
 }
 
-/* ALAC: parse 36..40-byte MP4/CAF `alac` atom, then decode packets. */
+/* ALAC: parse 36..40-byte MP4 `alac` atom (for CAF, wrap the 24-byte `kuki` config in a 36-byte `alac` box), then decode packets. */
 struct lossless_alac_config alac_cfg;
 struct lossless_alac_packet_info pkt_info;
 uint32_t shift_buf[4096]; /* required only for 24-bit streams; NULL allowed for 16-bit */
@@ -141,20 +142,22 @@ backspin-lossless-decoders = "0.1"
 ```rust
 use backspin_lossless_decoders::{AlacConfig, AlacDecoder, FlacDecoder, FlacStreamInfo};
 
-// FLAC
+// FLAC (default `alloc` feature)
 let info = FlacStreamInfo::parse(&streaminfo_34_bytes)?;
 let mut flac = FlacDecoder::new(info);
 let frame = flac.decode_frame(&frame_bytes)?;
 let left = &flac.left_plane()[..frame.block_size];
 let right = &flac.right_plane()[..frame.block_size];
 
-// ALAC
+// ALAC (default `alloc` feature)
 let config = AlacConfig::parse(&alac_atom_bytes)?;
 let mut alac = AlacDecoder::new(config);
 let packet = alac.decode_packet(&packet_bytes)?;
 let left = &alac.left_plane()[..packet.samples];
 let right = &alac.right_plane()[..packet.samples];
 ```
+
+For `#![no_std]` targets without a heap allocator, disable default features (`default-features = false`) and decode directly into caller-owned planes using `FlacStreamInfo::decode_frame_into`, `FlacStreamInfo::find_next_confirmed_frame_with`, and `AlacConfig::decode_packet_into`.
 
 ## Building, Testing & Fuzzing
 
@@ -189,6 +192,7 @@ The default test suite is 100% self-contained (using embedded real `ffmpeg` and 
 
 ```sh
 cargo test
+cargo check --no-default-features
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
@@ -217,7 +221,7 @@ clang -O2 -g -std=c11 -fsanitize=fuzzer,address,undefined -Iinclude -Isrc tests/
 Compile `src/lossless_flac.c` and `src/lossless_alac.c` directly into any freestanding C11 build with `-Iinclude -Isrc` and optional cap overrides matching your buffer budget. On GCC/Clang, `src/lossless_platform.h` uses `__builtin_clz` automatically; under TI CGT (`__TI_COMPILER_VERSION__`), an optional C6000 backend activates:
 
 ```sh
-cl6x -mv6740 -O3 --c11 --abi=eabi -Iinclude -Isrc \
+cl6x -O3 --c11 --abi=eabi -Iinclude -Isrc \
   -DLOSSLESS_FLAC_MAX_BLOCK_SIZE=4608u \
   -DLOSSLESS_FLAC_MAX_FRAME_BYTES=65536u \
   -DLOSSLESS_FLAC_MAX_PARTITION_ORDER=12u \

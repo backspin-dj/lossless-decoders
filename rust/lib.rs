@@ -1,42 +1,79 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Thomas Geraghty
 
-//! Safe Rust bindings for the clean-room, zero-heap, zero-global C11 FLAC (RFC 9639) and Apple
-//! Lossless (ALAC) decoders (`include/lossless_flac.h`, `include/lossless_alac.h`).
+//! Safe `#![no_std]` Rust bindings for the clean-room, zero-heap, zero-global C11 FLAC (RFC 9639)
+//! and Apple Lossless (ALAC) decoders (`include/lossless_flac.h`, `include/lossless_alac.h`).
 //!
 //! Both decoders support mono and stereo streams without container demuxing, performing all
 //! entropy decoding, prediction, and stereo decorrelation into caller-owned `i32` sample planes.
+//!
+//! With default features (`alloc`), `FlacDecoder` and `AlacDecoder` own heap-allocated sample
+//! planes for convenience. Disable default features (`default-features = false`) for strict
+//! zero-allocation `#![no_std]` usage via [`FlacStreamInfo::decode_frame_into`],
+//! [`FlacStreamInfo::confirm_frame_with`], [`FlacStreamInfo::find_next_confirmed_frame_with`], and
+//! [`AlacConfig::decode_packet_into`].
 //!
 //! # Supported formats
 //!
 //! - **FLAC (RFC 9639):** 1 to 655,350 Hz, 1 or 2 channels, 4 to 24 bits per sample, block sizes
 //!   from 16 to [`FLAC_MAX_BLOCK_SIZE`] (65,535), all four channel assignments, CONSTANT / VERBATIM
-//!   / FIXED (orders 0–4) / LPC (orders 1–32) subframes, wasted bits, Rice / Rice2 / escaped
+//!   / FIXED (orders 0-4) / LPC (orders 1-32) subframes, wasted bits, Rice / Rice2 / escaped
 //!   residuals, CRC-8 / CRC-16 verification, and bounded recovery scanning.
 //! - **ALAC:** 8,000 to 384,000 Hz, 1 or 2 channels, 16 or 24 bits per sample, packet lengths from
-//!   1 to [`ALAC_MAX_FRAME_LENGTH`] (65,535), adaptive Golomb residuals with zero-runs, 0–30 tap
+//!   1 to [`ALAC_MAX_FRAME_LENGTH`] (65,535), adaptive Golomb residuals with zero-runs, 0-30 tap
 //!   adaptive prediction, mode 15 dual-pass prediction, verbatim packets, 24-bit shifted low bytes,
 //!   and stereo unmixing.
+//!
+//! # Example (zero-allocation decoding)
+//!
+//! ```
+//! use backspin_lossless_decoders::{FlacError, FlacPlanes, FlacStreamInfo};
+//!
+//! fn decode_mono_constant() -> Result<(), FlacError> {
+//!     let stream_info_bytes = [
+//!         0x00, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0xc4,
+//!         0x40, 0xf0, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+//!         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+//!     ];
+//!     let frame_bytes = [
+//!         0xff, 0xf8, 0x69, 0x08, 0x00, 0x0f, 0x30, 0x00, 0x12, 0x34, 0xaa, 0x3b,
+//!     ];
+//!
+//!     let info = FlacStreamInfo::parse(&stream_info_bytes)?;
+//!     let mut left = [0_i32; 16];
+//!
+//!     let frame = info.decode_frame_into(
+//!         &frame_bytes,
+//!         FlacPlanes {
+//!             left: &mut left,
+//!             right: None,
+//!         },
+//!     )?;
+//!
+//!     assert_eq!(frame.block_size, 16);
+//!     assert_eq!(frame.bytes_consumed, frame_bytes.len());
+//!     assert_eq!(left, [0x1234; 16]);
+//!
+//!     Ok(())
+//! }
+//!
+//! assert_eq!(decode_mono_constant(), Ok(()));
+//! ```
 
+#![no_std]
 #![expect(
     unsafe_code,
     reason = "Safe wrappers delegating validated buffers to the C11 FLAC and ALAC decoder entry points"
 )]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
+#[cfg(feature = "alloc")]
+use alloc::{boxed::Box, vec};
 use core::fmt;
 
 mod ffi;
-
-#[cfg(test)]
-mod alac_malformed_tests;
-#[cfg(test)]
-mod alac_tests;
-#[cfg(test)]
-mod flac_malformed_tests;
-#[cfg(test)]
-mod flac_tests;
-#[cfg(test)]
-mod test_support;
 
 /// A length or offset as the C API's `uint32_t`, saturating at `u32::MAX`.
 ///
@@ -86,11 +123,12 @@ impl fmt::Display for FlacError {
             Self::BudgetSpent => "FLAC frame confirmation budget exhausted",
             Self::BufferTooSmall => "output plane capacity smaller than FLAC block size",
         };
+
         f.write_str(message)
     }
 }
 
-impl std::error::Error for FlacError {}
+impl core::error::Error for FlacError {}
 
 impl FlacError {
     /// Converts a non-OK `enum lossless_flac_status`.
@@ -149,8 +187,9 @@ impl BlockingStrategy {
 /// Bounded resource budget for FLAC candidate frame confirmation.
 ///
 /// Tracks remaining bytes to read and candidate frames to attempt across calls to
-/// [`FlacDecoder::find_next_confirmed_frame`] and [`FlacStreamInfo::confirm_frame_with`],
-/// preventing pathological runs of false sync headers from causing unbounded work.
+/// [`FlacStreamInfo::find_next_confirmed_frame_with`], [`FlacStreamInfo::confirm_frame_with`],
+/// and (when the `alloc` feature is enabled) `FlacDecoder::find_next_confirmed_frame`, preventing
+/// pathological runs of false sync headers from causing unbounded work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlacBudget {
     raw: ffi::LosslessFlacBudget,
@@ -202,11 +241,11 @@ impl Default for FlacBudget {
 }
 
 /// Caller-owned sample planes a FLAC frame decodes into.
-pub struct FlacPlanes<'a> {
+pub struct FlacPlanes<'buf> {
     /// Left (or mono) channel output buffer.
-    pub left: &'a mut [i32],
+    pub left: &'buf mut [i32],
     /// Right channel output buffer (`None` allowed for mono streams).
-    pub right: Option<&'a mut [i32]>,
+    pub right: Option<&'buf mut [i32]>,
 }
 
 impl FlacPlanes<'_> {
@@ -232,9 +271,11 @@ impl FlacStreamInfo {
     pub fn parse(bytes: &[u8]) -> Result<Self, FlacError> {
         let mut raw = ffi::LosslessFlacStreamInfo::default();
         let len = saturating_u32(bytes.len());
+
         // SAFETY: `bytes` is valid for `len` bytes and `raw` is a valid out record.
         let status =
             unsafe { ffi::lossless_flac_parse_stream_info(bytes.as_ptr(), len, &raw mut raw) };
+
         FlacError::check(status)?;
 
         Ok(Self { raw })
@@ -274,6 +315,7 @@ impl FlacStreamInfo {
     pub fn parse_frame_header(&self, bytes: &[u8]) -> Result<FlacFrameHeader, FlacError> {
         let mut raw = ffi::LosslessFlacFrameHeader::default();
         let len = saturating_u32(bytes.len());
+
         // SAFETY: `self.raw` and `raw` are valid records and `bytes` is valid for `len` bytes.
         let status = unsafe {
             ffi::lossless_flac_parse_frame_header(
@@ -283,6 +325,7 @@ impl FlacStreamInfo {
                 &raw mut raw,
             )
         };
+
         FlacError::check(status)?;
 
         Ok(FlacFrameHeader::from_raw(raw))
@@ -304,6 +347,7 @@ impl FlacStreamInfo {
         let right = planes
             .right
             .map_or(core::ptr::null_mut(), <[i32]>::as_mut_ptr);
+
         // SAFETY: each non-null plane holds at least `capacity` samples; `bytes` is valid for
         // `len` bytes and the records are valid.
         let status = unsafe {
@@ -317,6 +361,7 @@ impl FlacStreamInfo {
                 &raw mut raw,
             )
         };
+
         FlacError::check(status)?;
 
         Ok(FlacFrameInfo::from_raw(raw))
@@ -336,6 +381,7 @@ impl FlacStreamInfo {
         let right = planes
             .right
             .map_or(core::ptr::null_mut(), <[i32]>::as_mut_ptr);
+
         // SAFETY: each non-null plane holds at least `capacity` samples; `bytes` is valid for
         // `len` bytes and the records are valid.
         let status = unsafe {
@@ -349,6 +395,7 @@ impl FlacStreamInfo {
                 capacity,
             )
         };
+
         FlacError::check(status)
     }
 
@@ -366,6 +413,7 @@ impl FlacStreamInfo {
         let mut offset = 0_u32;
         let mut header = ffi::LosslessFlacFrameHeader::default();
         let len = saturating_u32(bytes.len());
+
         // SAFETY: `bytes` is valid for `len` bytes and the records are valid.
         let status = unsafe {
             ffi::lossless_flac_find_next_header(
@@ -381,6 +429,60 @@ impl FlacStreamInfo {
                 &raw mut header,
             )
         };
+
+        if status != ffi::FLAC_STATUS_OK {
+            return None;
+        }
+
+        Some((offset as usize, FlacFrameHeader::from_raw(header)))
+    }
+
+    /// Header discovery then body confirmation, candidate by candidate, using caller-owned
+    /// scratch planes without heap allocation.
+    ///
+    /// Finds the first offset in `bytes[start..start + FLAC_MAX_FRAME_BYTES)` holding a frame that
+    /// fits the shortest provided plane's length and decodes whole with a matching CRC-16,
+    /// starting at a sample in `samples` (inclusive), matching `strategy` (either when `None`),
+    /// and spending from `budget`.
+    pub fn find_next_confirmed_frame_with(
+        &self,
+        bytes: &[u8],
+        start: usize,
+        samples: core::ops::RangeInclusive<u64>,
+        strategy: Option<BlockingStrategy>,
+        budget: &mut FlacBudget,
+        planes: FlacPlanes<'_>,
+    ) -> Option<(usize, FlacFrameHeader)> {
+        let mut offset = 0_u32;
+        let mut header = ffi::LosslessFlacFrameHeader::default();
+        let len = saturating_u32(bytes.len());
+        let start = saturating_u32(start);
+        let capacity = planes.capacity();
+        let left = planes.left.as_mut_ptr();
+        let right = planes
+            .right
+            .map_or(core::ptr::null_mut(), <[i32]>::as_mut_ptr);
+
+        // SAFETY: each non-null plane holds at least `capacity` samples; `bytes` is valid for
+        // `len` bytes; the records are valid.
+        let status = unsafe {
+            ffi::lossless_flac_find_next_confirmed_frame(
+                &raw const self.raw,
+                bytes.as_ptr(),
+                len,
+                start,
+                *samples.start(),
+                *samples.end(),
+                BlockingStrategy::option_to_raw(strategy),
+                &raw mut budget.raw,
+                left,
+                right,
+                capacity,
+                &raw mut offset,
+                &raw mut header,
+            )
+        };
+
         if status != ffi::FLAC_STATUS_OK {
             return None;
         }
@@ -463,12 +565,14 @@ impl FlacFrameInfo {
 /// By default, planes are sized to `info.max_block_size()`. Use [`FlacDecoder::with_capacity`] to
 /// cap plane allocation (or [`FlacStreamInfo::decode_frame_into`] for caller-owned zero-heap
 /// decoding).
+#[cfg(feature = "alloc")]
 pub struct FlacDecoder {
     info: FlacStreamInfo,
     left: Box<[i32]>,
     right: Box<[i32]>,
 }
 
+#[cfg(feature = "alloc")]
 impl FlacDecoder {
     /// Creates a decoder with planes sized to `info.max_block_size()`.
     pub fn new(info: FlacStreamInfo) -> Self {
@@ -550,40 +654,18 @@ impl FlacDecoder {
         strategy: Option<BlockingStrategy>,
         budget: &mut FlacBudget,
     ) -> Option<(usize, FlacFrameHeader)> {
-        let mut offset = 0_u32;
-        let mut header = ffi::LosslessFlacFrameHeader::default();
-        let len = saturating_u32(bytes.len());
-        let start = saturating_u32(start);
-        let capacity = saturating_u32(self.capacity());
         let right = if self.info.channels() == 2 {
-            self.right.as_mut_ptr()
+            Some(&mut self.right[..])
         } else {
-            core::ptr::null_mut()
+            None
         };
-        // SAFETY: each non-null plane holds at least `capacity` samples; `bytes` is valid for
-        // `len` bytes; the records are valid.
-        let status = unsafe {
-            ffi::lossless_flac_find_next_confirmed_frame(
-                &raw const self.info.raw,
-                bytes.as_ptr(),
-                len,
-                start,
-                *samples.start(),
-                *samples.end(),
-                BlockingStrategy::option_to_raw(strategy),
-                &raw mut budget.raw,
-                self.left.as_mut_ptr(),
-                right,
-                capacity,
-                &raw mut offset,
-                &raw mut header,
-            )
+        let planes = FlacPlanes {
+            left: &mut self.left[..],
+            right,
         };
-        if status != ffi::FLAC_STATUS_OK {
-            return None;
-        }
 
-        Some((offset as usize, FlacFrameHeader::from_raw(header)))
+        self.info
+            .find_next_confirmed_frame_with(bytes, start, samples, strategy, budget, planes)
     }
 }
 
@@ -614,11 +696,12 @@ impl fmt::Display for AlacError {
             Self::Unsupported => "unsupported ALAC stream feature or insufficient buffer capacity",
             Self::Corrupt => "corrupt ALAC packet body",
         };
+
         f.write_str(message)
     }
 }
 
-impl std::error::Error for AlacError {}
+impl core::error::Error for AlacError {}
 
 impl AlacError {
     /// Converts a non-OK `enum lossless_alac_status`.
@@ -653,9 +736,11 @@ impl AlacConfig {
     pub fn parse(atom: &[u8]) -> Result<Self, AlacError> {
         let mut raw = ffi::LosslessAlacConfig::default();
         let len = saturating_u32(atom.len());
+
         // SAFETY: `atom` is valid for `len` bytes (or `len` is refused before any read) and `raw`
         // is a valid out record.
         let status = unsafe { ffi::lossless_alac_parse_atom(atom.as_ptr(), len, &raw mut raw) };
+
         AlacError::check(status)?;
 
         Ok(Self { raw })
@@ -705,6 +790,7 @@ impl AlacConfig {
     pub fn packet_samples(&self, payload: &[u8]) -> Result<usize, AlacError> {
         let mut samples = 0_u32;
         let len = saturating_u32(payload.len());
+
         // SAFETY: `self.raw` is a valid record, `payload` is valid for `len` bytes and `samples`
         // is a valid out word.
         let status = unsafe {
@@ -715,6 +801,7 @@ impl AlacConfig {
                 &raw mut samples,
             )
         };
+
         AlacError::check(status)?;
 
         Ok(samples as usize)
@@ -740,6 +827,7 @@ impl AlacConfig {
         let shift = planes
             .shift
             .map_or(core::ptr::null_mut(), <[u32]>::as_mut_ptr);
+
         // SAFETY: every plane given holds at least `capacity` samples and a missing one is NULL,
         // which the C decoder refuses where required; `payload` is valid for `len` bytes and the
         // records are valid.
@@ -755,6 +843,7 @@ impl AlacConfig {
                 &raw mut raw,
             )
         };
+
         AlacError::check(status)?;
 
         Ok(AlacPacketInfo {
@@ -768,22 +857,24 @@ impl AlacConfig {
 }
 
 /// Caller-owned buffers an ALAC packet decodes into.
-pub struct AlacPlanes<'a> {
+pub struct AlacPlanes<'buf> {
     /// Left (or mono) channel output plane.
-    pub left: &'a mut [i32],
+    pub left: &'buf mut [i32],
     /// Right channel output plane (`None` allowed for mono streams).
-    pub right: Option<&'a mut [i32]>,
+    pub right: Option<&'buf mut [i32]>,
     /// Scratch buffer for shifted-off low bytes (`None` allowed for 16-bit streams).
-    pub shift: Option<&'a mut [u32]>,
+    pub shift: Option<&'buf mut [u32]>,
 }
 
 impl AlacPlanes<'_> {
     /// Shortest provided plane length, saturated to `u32`.
     fn capacity(&self) -> u32 {
         let mut shortest = self.left.len();
+
         if let Some(right) = &self.right {
             shortest = shortest.min(right.len());
         }
+
         if let Some(shift) = &self.shift {
             shortest = shortest.min(shift.len());
         }
@@ -808,6 +899,7 @@ pub struct AlacPacketInfo {
 }
 
 /// A packet-at-a-time ALAC decoder owning planes sized to `config.frame_length()`.
+#[cfg(feature = "alloc")]
 pub struct AlacDecoder {
     config: AlacConfig,
     left: Box<[i32]>,
@@ -815,6 +907,7 @@ pub struct AlacDecoder {
     shift: Box<[u32]>,
 }
 
+#[cfg(feature = "alloc")]
 impl AlacDecoder {
     /// Creates a decoder with planes sized to `config.frame_length()`.
     pub fn new(config: AlacConfig) -> Self {

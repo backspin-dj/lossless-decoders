@@ -10,8 +10,8 @@
  * Code is placed in `LOSSLESS_ALAC_CODE_SECTION` (see `lossless_platform.h`). Every function that owns a loop is
  * `LOSSLESS_INTERRUPTIBLE`, and the bit reader's helpers are forced inline into them, so real-time interrupts are never
  * held off by a decode loop. Nothing is 64-bit: the reader keeps a 32-bit logical bit position and loads 32-bit
- * windows, and every predictor sum wraps in `uint32_t` as the format specifies, so no `__c6xabi_llsh*` or 64-bit
- * multiply is ever emitted on C674x.
+ * windows, and every predictor sum wraps in `uint32_t` as the format specifies, so no 64-bit shift or 64-bit multiply
+ * runtime helper is ever emitted on 32-bit fixed-point embedded DSPs.
  */
 #include "lossless_alac.h"
 
@@ -68,7 +68,7 @@ struct lossless_alac_predictor {
     uint32_t den_shift;
     uint32_t pb_factor;
     uint32_t num_coefs;
-    int16_t coefs[LOSSLESS_ALAC_MAX_COEFS + 1u];
+    int16_t coefs[LOSSLESS_ALAC_MAX_COEFS];
 };
 
 /** The byte at `index`, or 0 past `byte_len`. */
@@ -865,9 +865,18 @@ static void lossless_alac_read_verbatim(struct lossless_alac_reader *reader, uin
     uint32_t i;
 
     for (i = 0u; i < num_samples; i++) {
-        out_ch0[i] = lossless_sign_extend_masked_u32(lossless_alac_read(reader, bit_depth), bit_depth);
+        const uint32_t ch0 = lossless_alac_read(reader, bit_depth);
+        uint32_t ch1 = 0u;
+
         if (channels == 2u) {
-            out_ch1[i] = lossless_sign_extend_masked_u32(lossless_alac_read(reader, bit_depth), bit_depth);
+            ch1 = lossless_alac_read(reader, bit_depth);
+        }
+        if (reader->status != LOSSLESS_ALAC_OK) {
+            return;
+        }
+        out_ch0[i] = lossless_sign_extend_masked_u32(ch0, bit_depth);
+        if (channels == 2u) {
+            out_ch1[i] = lossless_sign_extend_masked_u32(ch1, bit_depth);
         }
     }
 }
@@ -892,9 +901,6 @@ static void lossless_alac_read_shifted(struct lossless_alac_reader *reader, uint
     uint32_t bit_pos = reader->bit_pos;
     uint32_t i = 0u;
 
-    if (reader->status != LOSSLESS_ALAC_OK) {
-        return;
-    }
     for (; i < num_samples && i < fast_samples; i++) {
         shift_buf[i] = lossless_fast_peek32(bytes, bit_pos >> 3u, bit_pos & 7u) >> (32u - sample_bits);
         bit_pos += sample_bits;
@@ -906,6 +912,9 @@ static void lossless_alac_read_shifted(struct lossless_alac_reader *reader, uint
 
         if (channels == 2u) {
             low = (low << shift_bits) | lossless_alac_read(reader, shift_bits);
+        }
+        if (reader->status != LOSSLESS_ALAC_OK) {
+            return;
         }
         shift_buf[i] = low;
     }

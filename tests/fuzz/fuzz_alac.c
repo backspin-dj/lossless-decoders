@@ -108,7 +108,7 @@ static void exercise_alac(const struct lossless_alac_config *cfg, const uint8_t 
         return;
     }
 
-    if (test_too_small) {
+    if (test_too_small || probe_st != LOSSLESS_ALAC_OK) {
         memset(ch0, 0x3c, (size_t)cap * sizeof(int32_t));
         if (ch1 != NULL) {
             memset(ch1, 0x3c, (size_t)cap * sizeof(int32_t));
@@ -127,13 +127,22 @@ static void exercise_alac(const struct lossless_alac_config *cfg, const uint8_t 
                 fuzz_abort("plane modified despite buffer_capacity < frame_length");
             }
         }
+    } else if (probe_st != LOSSLESS_ALAC_OK) {
+        if (dec_st != probe_st) {
+            fuzz_abort("decode_packet disagreed with packet_samples failure");
+        }
+        for (uint32_t i = 0u; i < cap; ++i) {
+            if (ch0[i] != 0x3c3c3c3c || (ch1 != NULL && ch1[i] != 0x3c3c3c3c)) {
+                fuzz_abort("plane modified despite packet_samples failure");
+            }
+        }
     } else if (dec_st == LOSSLESS_ALAC_OK) {
         if (info.samples == 0u || info.samples > cfg->frame_length || info.samples > cap ||
             info.bytes_consumed == 0u || info.bytes_consumed > payload_len ||
             info.channels != cfg->channels || info.bit_depth != cfg->bit_depth) {
             fuzz_abort("decoded ALAC packet_info out of bounds");
         }
-        if (probe_st == LOSSLESS_ALAC_OK && probed != info.samples) {
+        if (probed != info.samples) {
             fuzz_abort("packet_samples disagreed with decode_packet");
         }
         check_decoded_samples(ch0, info.samples, info.bit_depth);
@@ -198,8 +207,39 @@ static struct seed_buf make_edge_element_seed(void) {
     return make_prefix_seed(2u, packet, sizeof(packet));
 }
 
+/* Preset 1 (24-bit stereo 96 kHz): 2-sample 24-bit verbatim packet with nonzero bytes_shifted. */
+static struct seed_buf make_verbatim_24bit_seed(void) {
+    static const uint8_t packet[] = {
+        0x20u, 0x00u, 0x16u, 0x00u, 0x00u, 0x00u, 0x05u, 0x00u, 0x00u, 0x00u,
+        0xffu, 0xffu, 0xfeu, 0x24u, 0x68u, 0xadu, 0xfdu, 0xb9u, 0x75u, 0xc0u,
+    };
+    return make_prefix_seed(1u, packet, sizeof(packet));
+}
+
+/* Preset 2 (16-bit mono 48 kHz): mode 15 dual-pass with 31-coef running sum and zero-run. */
+static struct seed_buf make_mode15_running_sum_seed(void) {
+    static const uint8_t packet[] = {
+        0x00u, 0x00u, 0x10u, 0x00u, 0x00u, 0x00u, 0x08u, 0x00u, 0x01u, 0xf3u, 0x3eu, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x27u,
+    };
+    return make_prefix_seed(2u, packet, sizeof(packet));
+}
+
+/* Preset 1 (24-bit stereo 96 kHz): 2-byte shifted low bits, negative mix_res (-3), mix_bits=2. */
+static struct seed_buf make_shifted_neg_mix_seed(void) {
+    static const uint8_t packet[] = {
+        0x20u, 0x00u, 0x18u, 0x00u, 0x00u, 0x00u, 0x04u, 0x05u, 0xfau, 0x01u, 0x00u, 0x01u,
+        0x00u, 0x24u, 0x68u, 0xacu, 0xf1u, 0x35u, 0x79u, 0xbdu, 0xe0u, 0x10u, 0x5cu,
+    };
+    return make_prefix_seed(1u, packet, sizeof(packet));
+}
+
 int main(int argc, char **argv) {
-    struct seed_buf seeds[9];
+    struct seed_buf seeds[12];
     seeds[0] = make_concat_seed(TV_ALAC_AFCONVERT_16B_STEREO_44K_ATOM,
                                 sizeof(TV_ALAC_AFCONVERT_16B_STEREO_44K_ATOM),
                                 TV_ALAC_AFCONVERT_16B_STEREO_44K_PKT0,
@@ -225,6 +265,9 @@ int main(int argc, char **argv) {
     seeds[7] = make_prefix_seed(4u, TV_ALAC_FFMPEG_16B_STEREO_48K_VERBATIM_PKT0,
                                 sizeof(TV_ALAC_FFMPEG_16B_STEREO_48K_VERBATIM_PKT0));
     seeds[8] = make_edge_element_seed();
+    seeds[9] = make_verbatim_24bit_seed();
+    seeds[10] = make_mode15_running_sum_seed();
+    seeds[11] = make_shifted_neg_mix_seed();
 
     static const uint8_t interesting[] = {0x00u, 0x01u, 0x0fu, 0x1fu, 0x20u, 0x7fu, 0x80u, 0xffu};
     const struct fuzz_driver driver = {

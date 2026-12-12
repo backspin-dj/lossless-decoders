@@ -22,6 +22,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** Smallest `STREAMINFO.min_block_size` accepted (RFC 9639 section 8.2). */
 #define LOSSLESS_FLAC_MIN_BLOCK_SIZE 16u
 
@@ -163,7 +167,8 @@ uint32_t lossless_flac_parse_frame_header(const struct lossless_flac_stream_info
 
 /**
  * Decodes the whole frame at `bytes[0..byte_len]` into `out_ch0` (and `out_ch1` for stereo; it may be NULL for mono),
- * each holding `buffer_capacity` samples, reading at most `LOSSLESS_FLAC_MAX_FRAME_BYTES`.
+ * each holding `buffer_capacity` samples, reading at most `LOSSLESS_FLAC_MAX_FRAME_BYTES`. `out_ch0` and `out_ch1`
+ * must not overlap.
  * The header and `block_size <= buffer_capacity` are validated before any sample is written (returning
  * `LOSSLESS_FLAC_BUFFER_TOO_SMALL` if the buffers are too small). On `LOSSLESS_FLAC_OK` the planes hold the frame's
  * left and right (or mono) samples in `[-2^(bits-1), 2^(bits-1) - 1]` and `*out_info` describes the frame; on any other
@@ -187,8 +192,9 @@ uint32_t lossless_flac_find_next_header(const struct lossless_flac_stream_info *
 
 /**
  * Body confirmation: decodes the frame at `bytes[0..byte_len]` into `scratch_ch0`/`scratch_ch1` (each holding
- * `buffer_capacity` samples), reading no more than `budget->bytes`, and spends from `*budget` the bytes the decode read
- * and one attempt. Returns `LOSSLESS_FLAC_OK` when the frame decodes whole with its CRC-16,
+ * `buffer_capacity` samples; `scratch_ch0` and `scratch_ch1` must not overlap), reading no more than `budget->bytes`,
+ * and spends from `*budget` the bytes the decode read and one attempt. Validates `info`, `bytes`, and required scratch
+ * planes before spending from `*budget`. Returns `LOSSLESS_FLAC_OK` when the frame decodes whole with its CRC-16,
  * `LOSSLESS_FLAC_BUDGET_SPENT` without decoding when the budget is spent, or the decode's failure.
  */
 uint32_t lossless_flac_confirm_frame(const struct lossless_flac_stream_info *info, const uint8_t *bytes,
@@ -199,8 +205,10 @@ uint32_t lossless_flac_confirm_frame(const struct lossless_flac_stream_info *inf
  * Header discovery then body confirmation, candidate by candidate: the first offset in
  * `[start_offset, start_offset + LOSSLESS_FLAC_MAX_FRAME_BYTES)` whose frame has a good header starting in
  * `[min_sample, max_sample]` (both inclusive), matches `blocking_strategy`, fits `buffer_capacity`, and decodes whole
- * with a matching CRC-16, spending from `*budget`. Returns `LOSSLESS_FLAC_OK` with `*offset_out` and `*header_out` set,
- * or `LOSSLESS_FLAC_NEED_DATA` when no confirmed frame starts in the window or the budget runs out first.
+ * with a matching CRC-16, spending from `*budget`. `scratch_ch0` and `scratch_ch1` must not overlap. Validates `info`,
+ * `bytes`, and required scratch planes before spending from `*budget`. Returns `LOSSLESS_FLAC_OK` with `*offset_out`
+ * and `*header_out` set, or `LOSSLESS_FLAC_NEED_DATA` when no confirmed frame starts in the window, arguments are
+ * invalid, or the budget runs out first.
  */
 uint32_t lossless_flac_find_next_confirmed_frame(const struct lossless_flac_stream_info *info, const uint8_t *bytes,
                                                  uint32_t byte_len, uint32_t start_offset, uint64_t min_sample,
@@ -209,34 +217,60 @@ uint32_t lossless_flac_find_next_confirmed_frame(const struct lossless_flac_stre
                                                  int32_t *scratch_ch1, uint32_t buffer_capacity, uint32_t *offset_out,
                                                  struct lossless_flac_frame_header *header_out);
 
-_Static_assert(LOSSLESS_FLAC_MAX_BLOCK_SIZE >= LOSSLESS_FLAC_MIN_BLOCK_SIZE
-                   && LOSSLESS_FLAC_MAX_BLOCK_SIZE <= 65535u,
-               "lossless_flac_max_block_size_range");
-_Static_assert(LOSSLESS_FLAC_MAX_PARTITION_ORDER <= 15u, "lossless_flac_max_partition_order_range");
-_Static_assert(LOSSLESS_FLAC_MAX_FRAME_BYTES >= 64u && LOSSLESS_FLAC_MAX_FRAME_BYTES <= (UINT32_MAX / 8u),
-               "lossless_flac_max_frame_bytes_range");
-_Static_assert(sizeof(struct lossless_flac_stream_info) == 24u, "lossless_layout_check_flac_stream_info");
-_Static_assert(offsetof(struct lossless_flac_stream_info, sample_rate) == 8u, "lossless_layout_check_flac_si_rate");
-_Static_assert(offsetof(struct lossless_flac_stream_info, min_block_size) == 12u, "lossless_layout_check_flac_si_min");
-_Static_assert(offsetof(struct lossless_flac_stream_info, max_block_size) == 14u, "lossless_layout_check_flac_si_max");
-_Static_assert(offsetof(struct lossless_flac_stream_info, channels) == 16u, "lossless_layout_check_flac_si_channels");
-_Static_assert(offsetof(struct lossless_flac_stream_info, bits_per_sample) == 17u,
-               "lossless_layout_check_flac_si_bits");
-_Static_assert(offsetof(struct lossless_flac_stream_info, reserved) == 18u, "lossless_layout_check_flac_si_reserved");
-_Static_assert(sizeof(struct lossless_flac_frame_header) == 24u, "lossless_layout_check_flac_frame_header");
-_Static_assert(offsetof(struct lossless_flac_frame_header, sample_rate) == 8u, "lossless_layout_check_flac_fh_rate");
-_Static_assert(offsetof(struct lossless_flac_frame_header, block_size) == 12u, "lossless_layout_check_flac_fh_block");
-_Static_assert(offsetof(struct lossless_flac_frame_header, header_bytes) == 14u, "lossless_layout_check_flac_fh_bytes");
-_Static_assert(offsetof(struct lossless_flac_frame_header, blocking_strategy) == 18u,
-               "lossless_layout_check_flac_fh_blocking");
-_Static_assert(offsetof(struct lossless_flac_frame_header, reserved) == 19u, "lossless_layout_check_flac_fh_reserved");
-_Static_assert(sizeof(struct lossless_flac_frame_info) == 24u, "lossless_layout_check_flac_frame_info");
-_Static_assert(offsetof(struct lossless_flac_frame_info, bytes_consumed) == 8u, "lossless_layout_check_flac_fi_bytes");
-_Static_assert(offsetof(struct lossless_flac_frame_info, sample_rate) == 12u, "lossless_layout_check_flac_fi_rate");
-_Static_assert(offsetof(struct lossless_flac_frame_info, block_size) == 16u, "lossless_layout_check_flac_fi_block");
-_Static_assert(offsetof(struct lossless_flac_frame_info, blocking_strategy) == 20u,
-               "lossless_layout_check_flac_fi_blocking");
-_Static_assert(offsetof(struct lossless_flac_frame_info, reserved) == 21u, "lossless_layout_check_flac_fi_reserved");
-_Static_assert(sizeof(struct lossless_flac_budget) == 8u, "lossless_layout_check_flac_budget");
+#if defined(__cplusplus) || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define LOSSLESS_FLAC_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define LOSSLESS_FLAC_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+LOSSLESS_FLAC_STATIC_ASSERT(LOSSLESS_FLAC_MAX_BLOCK_SIZE >= LOSSLESS_FLAC_MIN_BLOCK_SIZE
+                                && LOSSLESS_FLAC_MAX_BLOCK_SIZE <= 65535u,
+                            "lossless_flac_max_block_size_range");
+LOSSLESS_FLAC_STATIC_ASSERT(LOSSLESS_FLAC_MAX_PARTITION_ORDER <= 15u, "lossless_flac_max_partition_order_range");
+LOSSLESS_FLAC_STATIC_ASSERT(LOSSLESS_FLAC_MAX_FRAME_BYTES >= 64u && LOSSLESS_FLAC_MAX_FRAME_BYTES <= (UINT32_MAX / 8u),
+                            "lossless_flac_max_frame_bytes_range");
+LOSSLESS_FLAC_STATIC_ASSERT(sizeof(struct lossless_flac_stream_info) == 24u, "lossless_layout_check_flac_stream_info");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, sample_rate) == 8u,
+                            "lossless_layout_check_flac_si_rate");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, min_block_size) == 12u,
+                            "lossless_layout_check_flac_si_min");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, max_block_size) == 14u,
+                            "lossless_layout_check_flac_si_max");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, channels) == 16u,
+                            "lossless_layout_check_flac_si_channels");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, bits_per_sample) == 17u,
+                            "lossless_layout_check_flac_si_bits");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_stream_info, reserved) == 18u,
+                            "lossless_layout_check_flac_si_reserved");
+LOSSLESS_FLAC_STATIC_ASSERT(sizeof(struct lossless_flac_frame_header) == 24u,
+                            "lossless_layout_check_flac_frame_header");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_header, sample_rate) == 8u,
+                            "lossless_layout_check_flac_fh_rate");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_header, block_size) == 12u,
+                            "lossless_layout_check_flac_fh_block");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_header, header_bytes) == 14u,
+                            "lossless_layout_check_flac_fh_bytes");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_header, blocking_strategy) == 18u,
+                            "lossless_layout_check_flac_fh_blocking");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_header, reserved) == 19u,
+                            "lossless_layout_check_flac_fh_reserved");
+LOSSLESS_FLAC_STATIC_ASSERT(sizeof(struct lossless_flac_frame_info) == 24u, "lossless_layout_check_flac_frame_info");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_info, bytes_consumed) == 8u,
+                            "lossless_layout_check_flac_fi_bytes");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_info, sample_rate) == 12u,
+                            "lossless_layout_check_flac_fi_rate");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_info, block_size) == 16u,
+                            "lossless_layout_check_flac_fi_block");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_info, blocking_strategy) == 20u,
+                            "lossless_layout_check_flac_fi_blocking");
+LOSSLESS_FLAC_STATIC_ASSERT(offsetof(struct lossless_flac_frame_info, reserved) == 21u,
+                            "lossless_layout_check_flac_fi_reserved");
+LOSSLESS_FLAC_STATIC_ASSERT(sizeof(struct lossless_flac_budget) == 8u, "lossless_layout_check_flac_budget");
+
+#undef LOSSLESS_FLAC_STATIC_ASSERT
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

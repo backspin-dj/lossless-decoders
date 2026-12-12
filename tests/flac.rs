@@ -7,15 +7,18 @@
 //!   partition-order-15 edge cases.
 //! - Ignored differential oracle tests (`cargo test -- --ignored`) verifying 0-bit agreement with
 //!   live `ffmpeg` encoding across compression levels, channel modes, sample rates, and block sizes.
+#![cfg(feature = "alloc")]
 #![deny(unsafe_code)]
 
-use crate::test_support::ffmpeg::EncodedFlac;
-use crate::test_support::frame_builder::{
+mod common;
+
+use backspin_lossless_decoders::{BlockingStrategy, FlacDecoder, FlacError, FlacStreamInfo};
+use common::ffmpeg::EncodedFlac;
+use common::frame_builder::{
     FrameSpec, HeaderSpec, Partition, Prediction, Residual, Subframe, stream_info_bytes,
 };
-use crate::test_support::signal::{Pcm, WaveSpec, fnv1a_i32};
-use crate::test_support::vectors::FLAC_VECTORS;
-use crate::{BlockingStrategy, FlacDecoder, FlacError, FlacStreamInfo};
+use common::signal::{Pcm, WaveSpec, fnv1a_i32};
+use common::vectors::FLAC_VECTORS;
 
 #[test]
 fn should_decode_all_embedded_real_flac_streams_to_exact_pcm() {
@@ -911,7 +914,7 @@ const ORACLE_CASES: [OracleCase; 31] = [
 ];
 
 /// Full differential verification against live `ffmpeg` FLAC encoding across 31 modes including
-/// 16/24-bit, 8–192 kHz, >4,608-sample blocks, all stereo decorrelations, and LPC orders 1–32.
+/// 16/24-bit, 8-192 kHz, >4,608-sample blocks, all stereo decorrelations, and LPC orders 1-32.
 ///
 /// Run with: `cargo test -- --ignored`
 #[test]

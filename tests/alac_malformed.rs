@@ -4,13 +4,20 @@
 //! Hand-built malformed ALAC atoms and packets: each is refused with its exact error before any
 //! sample is written where the contract guarantees it, and with zero undefined behaviour under
 //! signed-overflow, divide-by-zero, and shift sanitizer traps.
+#![cfg(feature = "alloc")]
 #![deny(unsafe_code)]
 
-use crate::test_support::alac_builder::{
-    AlacParams, ChannelSpec, ElementBody, EncodeOptions, PacketSpec, Prefix, encode_packet,
+mod common;
+
+use backspin_lossless_decoders::{
+    ALAC_MAX_PACKET_BYTES, AlacConfig, AlacDecoder, AlacError, AlacPlanes,
 };
-use crate::test_support::signal::{Pcm, XorShift32};
-use crate::{AlacConfig, AlacDecoder, AlacError, AlacPlanes};
+use common::alac_builder::{
+    AlacParams, ChannelSpec, ElementBody, EncodeOptions, PacketSpec, Prefix, audio_tag,
+    encode_packet,
+};
+use common::frame_builder::BitWriter;
+use common::signal::{Pcm, XorShift32};
 
 /// One change to a valid 36-byte atom and the error it must produce.
 struct AtomCase {
@@ -663,5 +670,206 @@ fn should_read_a_packets_sample_count_past_its_filler_and_data_without_decoding_
             Err(AlacError::NeedData),
             Err(AlacError::Corrupt)
         ]
+    );
+}
+
+#[test]
+fn should_exit_early_without_clobbering_tail_on_truncated_65535_sample_alac_packets() {
+    const SENTINEL_PCM: i32 = 0x5a5a_5a5a;
+    const SENTINEL_SHIFT: u32 = 0x7777_7777;
+
+    // 1. Truncated 65,535-sample 16-bit mono verbatim packet.
+    let verb_params = AlacParams::new(65_535, 16, 1, 48_000);
+    let verb_cfg = AlacConfig::parse(&verb_params.atom()).expect("valid 65,535 atom");
+    let mut verb_writer = BitWriter::default();
+    verb_writer.write(u64::from(audio_tag(1)), 3);
+    verb_writer.write(0, 4); // instance
+    verb_writer.write(0, 12); // unused
+    verb_writer.write(0, 1); // has_size = 0 -> frame_length (65,535)
+    verb_writer.write(0, 2); // bytes_shifted = 0
+    verb_writer.write(1, 1); // escape (verbatim)
+    verb_writer.write_signed(123, 16); // only 1 sample present
+    verb_writer.pad_to_byte(false);
+
+    let mut left = vec![SENTINEL_PCM; 65_535];
+    let verb_result = verb_cfg.decode_packet_into(
+        &verb_writer.into_bytes(),
+        AlacPlanes {
+            left: &mut left,
+            right: None,
+            shift: None,
+        },
+    );
+
+    assert_eq!(verb_result, Err(AlacError::NeedData));
+    assert_eq!(left[0], 123, "verbatim loop entered");
+    assert_eq!(left[65_534], SENTINEL_PCM, "verbatim tail sentinel held");
+
+    // 2. Truncated 65,535-sample 24-bit mono shifted packet (bytes_shifted = 1).
+    let shift_params = AlacParams::new(65_535, 24, 1, 96_000);
+    let shift_cfg = AlacConfig::parse(&shift_params.atom()).expect("valid 24-bit 65,535 atom");
+    let mut shift_writer = BitWriter::default();
+    shift_writer.write(u64::from(audio_tag(1)), 3);
+    shift_writer.write(0, 4); // instance
+    shift_writer.write(0, 12); // unused
+    shift_writer.write(0, 1); // has_size = 0 -> 65,535
+    shift_writer.write(1, 2); // bytes_shifted = 1 (8 shifted bits/sample)
+    shift_writer.write(0, 1); // compressed
+    shift_writer.write(0, 8); // mix_bits
+    shift_writer.write(0, 8); // mix_res
+    shift_writer.write(0, 4); // mode = 0
+    shift_writer.write(0, 4); // den_shift = 0
+    shift_writer.write(4, 3); // pb_factor = 4
+    shift_writer.write(0, 5); // num_coefs = 0
+    shift_writer.write(0xaa, 8); // only 1 shifted byte present
+    shift_writer.pad_to_byte(false);
+
+    let mut shift_left = vec![SENTINEL_PCM; 65_535];
+    let mut shift_buf = vec![SENTINEL_SHIFT; 65_535];
+    let shift_result = shift_cfg.decode_packet_into(
+        &shift_writer.into_bytes(),
+        AlacPlanes {
+            left: &mut shift_left,
+            right: None,
+            shift: Some(&mut shift_buf),
+        },
+    );
+
+    assert_eq!(shift_result, Err(AlacError::NeedData));
+    assert_eq!(shift_buf[0], 0xaa, "shifted loop entered");
+    assert_eq!(
+        shift_buf[65_534], SENTINEL_SHIFT,
+        "shifted tail sentinel held"
+    );
+    assert_eq!(shift_left[65_534], SENTINEL_PCM, "PCM tail sentinel held");
+}
+
+#[test]
+fn should_refuse_packets_exceeding_alac_max_packet_bytes() {
+    let params = AlacParams::new(4096, 16, 1, 44_100);
+    let config = AlacConfig::parse(&params.atom()).expect("valid atom");
+    let mut decoder = AlacDecoder::new(config);
+    let oversized = vec![0_u8; ALAC_MAX_PACKET_BYTES + 1];
+
+    assert_eq!(
+        config.packet_samples(&oversized),
+        Err(AlacError::Unsupported)
+    );
+    assert_eq!(
+        decoder.decode_packet(&oversized),
+        Err(AlacError::Unsupported)
+    );
+}
+
+#[test]
+fn should_refuse_truncated_filler_and_data_elements() {
+    let params = AlacParams::new(64, 16, 1, 48_000);
+    let config = AlacConfig::parse(&params.atom()).expect("valid atom");
+    let mut decoder = AlacDecoder::new(config);
+
+    // 1. FIL short count (count=4, only 1 byte follows)
+    let mut fil_short = BitWriter::default();
+    fil_short.write(6, 3); // ID_FIL
+    fil_short.write(4, 4); // 4 bytes
+    fil_short.write(0xaa, 8);
+    fil_short.pad_to_byte(false);
+
+    // 2. FIL extended count (count=15, truncated before extension byte)
+    let mut fil_ext_hdr = BitWriter::default();
+    fil_ext_hdr.write(6, 3); // ID_FIL
+    fil_ext_hdr.write(15, 4); // extended count follows (missing)
+    fil_ext_hdr.pad_to_byte(false);
+
+    // 3. FIL extended count (count=15 + ext=10 -> 24 bytes, only 2 bytes follow)
+    let mut fil_ext_body = BitWriter::default();
+    fil_ext_body.write(6, 3);
+    fil_ext_body.write(15, 4);
+    fil_ext_body.write(10, 8);
+    fil_ext_body.write_bytes(&[0x55; 2]);
+    fil_ext_body.pad_to_byte(false);
+
+    // 4. DSE unaligned short count (count=8, only 1 byte follows)
+    let mut dse_short = BitWriter::default();
+    dse_short.write(4, 3); // ID_DSE
+    dse_short.write(0, 4); // instance
+    dse_short.write(0, 1); // align = 0
+    dse_short.write(8, 8); // 8 bytes
+    dse_short.write(0x11, 8);
+
+    // 5. DSE aligned extended count (count=255 + ext=4 -> 259 bytes, only 10 bytes follow)
+    let mut dse_ext = BitWriter::default();
+    dse_ext.write(4, 3); // ID_DSE
+    dse_ext.write(0, 4); // instance
+    dse_ext.write(1, 1); // align = 1
+    dse_ext.write(255, 8);
+    dse_ext.write(4, 8);
+    dse_ext.pad_to_byte(false);
+    dse_ext.write_bytes(&[0x22; 10]);
+
+    let cases = [
+        ("truncated FIL short", fil_short.into_bytes()),
+        ("truncated FIL ext header", fil_ext_hdr.into_bytes()),
+        ("truncated FIL ext body", fil_ext_body.into_bytes()),
+        ("truncated DSE short", dse_short.into_bytes()),
+        ("truncated DSE extended", dse_ext.into_bytes()),
+    ];
+
+    for (name, bytes) in cases {
+        assert_eq!(
+            config.packet_samples(&bytes),
+            Err(AlacError::NeedData),
+            "{name}: packet_samples"
+        );
+        assert_eq!(
+            decoder.decode_packet(&bytes),
+            Err(AlacError::NeedData),
+            "{name}: decode_packet"
+        );
+    }
+}
+
+#[test]
+fn should_handle_65535_zero_run_boundary() {
+    let params = AlacParams::new(65_535, 16, 1, 44_100);
+    let config = AlacConfig::parse(&params.atom()).expect("valid 65,535 atom");
+    let mut decoder = AlacDecoder::new(config);
+
+    // Valid 65,535-sample all-zero packet: sample 0 is 0 (triggers mb < 128), followed by an
+    // escaped 16-bit zero-run of 65,534 zeros filling the remaining samples exactly.
+    let valid_payload =
+        PacketSpec::compressed(&params, vec![ChannelSpec::plain(vec![0; 65_535])]).build(&params);
+    let decoded_info = decoder
+        .decode_packet(&valid_payload)
+        .expect("65,534-sample zero-run in 65,535-sample packet decodes");
+
+    assert_eq!(decoded_info.samples, 65_535);
+    assert!(decoder.left_plane()[..65_535].iter().all(|&s| s == 0));
+
+    // Escaped zero-run of 65,535 (0xffff) after sample 0 exceeds remaining 65,534 samples and
+    // must be rejected as Corrupt.
+    let mut overflow = BitWriter::default();
+    overflow.write(u64::from(audio_tag(1)), 3);
+    overflow.write(0, 4); // instance
+    overflow.write(0, 12); // unused
+    overflow.write(0, 1); // has_size = 0 -> 65,535
+    overflow.write(0, 2); // bytes_shifted = 0
+    overflow.write(0, 1); // compressed
+    overflow.write(0, 8); // mix_bits
+    overflow.write(0, 8); // mix_res
+    overflow.write(0, 4); // mode = 0
+    overflow.write(0, 4); // den_shift = 0
+    overflow.write(4, 3); // pb_factor = 4
+    overflow.write(0, 5); // num_coefs = 0
+    // Sample 0 = 0 (mb=10 -> k=1: unary 0 -> single 0 bit; mb becomes 10 < 128 -> zero-run).
+    overflow.write(0, 1);
+    // Escaped zero-run of 65,535: 9 ones + 16-bit 0xffff.
+    overflow.write(0x1ff, 9);
+    overflow.write(65_535, 16);
+    overflow.write(7, 3); // END
+    overflow.pad_to_byte(false);
+
+    assert_eq!(
+        decoder.decode_packet(&overflow.into_bytes()),
+        Err(AlacError::Corrupt)
     );
 }

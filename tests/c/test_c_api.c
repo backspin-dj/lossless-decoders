@@ -581,17 +581,403 @@ cleanup:
     free(pkt);
 }
 
+static void test_p0_regressions(void) {
+    /* 1. FLAC Rice2 unary overflow near EOF must keep LOSSLESS_FLAC_CORRUPT (not NEED_DATA). */
+    {
+        uint8_t si[34];
+        struct lossless_flac_stream_info info;
+        struct lossless_flac_frame_info frame_info;
+        int32_t pcm[16];
+
+        make_stream_info(si, 16u, 64u, 48000u, 1u, 24u, 16u);
+        CHECK(lossless_flac_parse_stream_info(si, 34u, &info) == LOSSLESS_FLAC_OK,
+              "P0.1 STREAMINFO");
+
+        /* Header: sync 0xFFF8, bs=6 (8-bit bs-1=15 -> 16), sr=10 (48 kHz), ch=0 mono, bps=6 (24b),
+         * frame=0, crc8. Subframe: zero=0, FIXED0=8, wasted=0 -> 0x10; method=1 (Rice2, 2b),
+         * part_order=0 (4b), param=30 (5b -> 11110b).
+         * Bit stream after 0x10: 01 0000 11110 = 11 bits: byte0=0x43 (0100_0011), byte1 top 3=110. */
+        uint8_t terminated[11];
+        terminated[0] = 0xffu;
+        terminated[1] = 0xf8u;
+        terminated[2] = 0x6au;
+        terminated[3] = 0x0cu;
+        terminated[4] = 0x00u;
+        terminated[5] = 0x0fu;
+        terminated[6] = flac_crc8(terminated, 6u);
+        terminated[7] = 0x10u; /* zero=0, type=8 (FIXED0), wasted=0 */
+        terminated[8] = 0x43u; /* 01 0000 11 */
+        /* Remaining 3 bits of param (110) + 4 zeros + stop bit 1 = 110_0000_1 = 0xc1;
+         * byte 10 has only 8 bits (< 30 remainder bits) before EOF. */
+        terminated[9] = 0xc1u;
+        terminated[10] = 0x00u;
+
+        CHECK(lossless_flac_decode_frame(&info, terminated, (uint32_t)sizeof(terminated), pcm, NULL,
+                                         16u, &frame_info) == LOSSLESS_FLAC_CORRUPT,
+              "P0.1 Rice2 terminated unary overflow near EOF keeps CORRUPT");
+
+        /* Unterminated: 3 bits of param (110) + 5 zeros in byte 9 + 8 zeros in byte 10 (13 zeros > 3). */
+        uint8_t unterminated[11];
+        memcpy(unterminated, terminated, sizeof(unterminated));
+        unterminated[9] = 0xc0u; /* 110_00000 */
+        unterminated[10] = 0x00u;
+
+        CHECK(lossless_flac_decode_frame(&info, unterminated, (uint32_t)sizeof(unterminated), pcm,
+                                         NULL, 16u, &frame_info) == LOSSLESS_FLAC_CORRUPT,
+              "P0.1 Rice2 unterminated unary overflow at EOF keeps CORRUPT");
+    }
+
+    /* 2. Truncated 65,535-sample FLAC (CONSTANT/VERBATIM/ESCAPE) and ALAC (verbatim/shifted)
+     * return NEED_DATA without clobbering the tail sentinel at index 65534. */
+    {
+        const int32_t pcm_sentinel = 0x5a5a5a5a;
+        const uint32_t shift_sentinel = 0x77777777u;
+        int32_t *pcm = (int32_t *)malloc(65535u * sizeof(int32_t));
+        uint32_t *shift_buf = (uint32_t *)malloc(65535u * sizeof(uint32_t));
+        CHECK_CLEANUP(pcm != NULL && shift_buf != NULL, "P0.2 malloc");
+
+        uint8_t si[34];
+        struct lossless_flac_stream_info flac_info;
+        struct lossless_flac_frame_info frame_info;
+        make_stream_info(si, 65535u, 65535u, 48000u, 1u, 16u, 65535u);
+        CHECK_CLEANUP(lossless_flac_parse_stream_info(si, 34u, &flac_info) == LOSSLESS_FLAC_OK,
+                      "P0.2 FLAC STREAMINFO");
+
+        /* Shared 8-byte header for 65,535-sample 16-bit mono 48 kHz fixed frame 0. */
+        uint8_t hdr[8];
+        hdr[0] = 0xffu;
+        hdr[1] = 0xf8u;
+        hdr[2] = 0x7au; /* bs=7 (16-bit), sr=10 (48 kHz) */
+        hdr[3] = 0x08u; /* mono, 16-bit */
+        hdr[4] = 0x00u;
+        hdr[5] = 0xffu;
+        hdr[6] = 0xfeu; /* 65535 - 1 */
+        hdr[7] = flac_crc8(hdr, 7u);
+
+        /* 2a. Truncated FLAC CONSTANT (only 1 byte of the 2-byte constant value). */
+        uint8_t flac_const[10];
+        memcpy(flac_const, hdr, 8u);
+        flac_const[8] = 0x00u; /* CONSTANT, wasted=0 */
+        flac_const[9] = 0x12u;
+        pcm[0] = pcm_sentinel;
+        pcm[65534] = pcm_sentinel;
+        CHECK_CLEANUP(lossless_flac_decode_frame(&flac_info, flac_const,
+                                                 (uint32_t)sizeof(flac_const), pcm, NULL, 65535u,
+                                                 &frame_info) == LOSSLESS_FLAC_NEED_DATA,
+                      "P0.2 FLAC CONSTANT truncated");
+        CHECK_CLEANUP(pcm[0] == pcm_sentinel && pcm[65534] == pcm_sentinel,
+                      "P0.2 FLAC CONSTANT sentinel preserved");
+
+        /* 2b. Truncated FLAC VERBATIM (only 2 samples present). */
+        uint8_t flac_verb[13];
+        memcpy(flac_verb, hdr, 8u);
+        flac_verb[8] = 0x02u; /* VERBATIM, wasted=0 */
+        flac_verb[9] = 0x00u;
+        flac_verb[10] = 0x01u;
+        flac_verb[11] = 0x00u;
+        flac_verb[12] = 0x02u;
+        pcm[0] = pcm_sentinel;
+        pcm[65534] = pcm_sentinel;
+        CHECK_CLEANUP(lossless_flac_decode_frame(&flac_info, flac_verb,
+                                                 (uint32_t)sizeof(flac_verb), pcm, NULL, 65535u,
+                                                 &frame_info) == LOSSLESS_FLAC_NEED_DATA,
+                      "P0.2 FLAC VERBATIM truncated");
+        CHECK_CLEANUP(pcm[0] == 1 && pcm[65534] == pcm_sentinel,
+                      "P0.2 FLAC VERBATIM entered loop and preserved tail sentinel");
+
+        /* 2c. Truncated FLAC ESCAPE before raw_bits completes (wasted=2 puts escape at bit 20,
+         * leaving only 4 bits < 5 before EOF so raw_bits hits NEED_DATA without zero-filling). */
+        uint8_t flac_esc_hdr[11];
+        memcpy(flac_esc_hdr, hdr, 8u);
+        flac_esc_hdr[8] = 0x11u; /* zero=0, FIXED0=8, has_wasted=1 */
+        flac_esc_hdr[9] = 0x40u; /* wasted=2 (01), Rice (00), part_order=0 (0000) */
+        flac_esc_hdr[10] = 0xf0u; /* escape (1111) + 4 trailing bits (< 5 for raw_bits) */
+        pcm[0] = pcm_sentinel;
+        pcm[65534] = pcm_sentinel;
+        CHECK_CLEANUP(lossless_flac_decode_frame(&flac_info, flac_esc_hdr,
+                                                 (uint32_t)sizeof(flac_esc_hdr), pcm, NULL, 65535u,
+                                                 &frame_info) == LOSSLESS_FLAC_NEED_DATA,
+                      "P0.2 FLAC ESCAPE truncated raw_bits");
+        CHECK_CLEANUP(pcm[0] == pcm_sentinel && pcm[65534] == pcm_sentinel,
+                      "P0.2 FLAC ESCAPE raw_bits sentinel preserved");
+
+        /* 2d. Truncated FLAC ESCAPE body (raw_bits=16, only 1 residual present). */
+        uint8_t flac_esc_body[13];
+        memcpy(flac_esc_body, hdr, 8u);
+        flac_esc_body[8] = 0x10u; /* FIXED0, wasted=0 */
+        flac_esc_body[9] = 0x03u; /* Rice (00), part_order=0 (0000), escape hi 2b (11) */
+        flac_esc_body[10] = 0xe0u; /* escape lo 2b (11), raw_bits=16 (10000), 1 bit */
+        flac_esc_body[11] = 0x00u;
+        flac_esc_body[12] = 0x02u; /* residual 0 = 1 */
+        pcm[0] = pcm_sentinel;
+        pcm[65534] = pcm_sentinel;
+        CHECK_CLEANUP(lossless_flac_decode_frame(&flac_info, flac_esc_body,
+                                                 (uint32_t)sizeof(flac_esc_body), pcm, NULL, 65535u,
+                                                 &frame_info) == LOSSLESS_FLAC_NEED_DATA,
+                      "P0.2 FLAC ESCAPE truncated body");
+        CHECK_CLEANUP(pcm[0] == 1 && pcm[65534] == pcm_sentinel,
+                      "P0.2 FLAC ESCAPE body entered loop and preserved tail sentinel");
+
+        /* 2e. Truncated 65,535-sample ALAC verbatim packet. */
+        uint8_t atom[36];
+        struct lossless_alac_config alac_cfg;
+        struct lossless_alac_packet_info pkt_info;
+        make_alac_atom(atom, 65535u, 16u, 1u, 48000u);
+        CHECK_CLEANUP(lossless_alac_parse_atom(atom, 36u, &alac_cfg) == LOSSLESS_ALAC_OK,
+                      "P0.2 ALAC 16b 65535 atom");
+        /* 23-bit header: tag=0(3), inst=0(4), unused=0(12), has_size=0(1), shifted=0(2), escape=1(1)
+         * -> bytes 0x00, 0x00, 0x02, then 2 sample bytes (bit 23..38 = sample 0). */
+        uint8_t alac_verb[5] = {0x00u, 0x00u, 0x02u, 0x12u, 0x34u};
+        pcm[0] = pcm_sentinel;
+        pcm[65534] = pcm_sentinel;
+        CHECK_CLEANUP(lossless_alac_decode_packet(&alac_cfg, alac_verb,
+                                                  (uint32_t)sizeof(alac_verb), pcm, NULL, NULL,
+                                                  65535u, &pkt_info) == LOSSLESS_ALAC_NEED_DATA,
+                      "P0.2 ALAC verbatim truncated");
+        CHECK_CLEANUP(pcm[0] != pcm_sentinel && pcm[65534] == pcm_sentinel,
+                      "P0.2 ALAC verbatim entered loop and preserved tail sentinel");
+
+        /* 2f. Truncated 65,535-sample 24-bit ALAC shifted packet (bytes_shifted=1). */
+        make_alac_atom(atom, 65535u, 24u, 1u, 96000u);
+        CHECK_CLEANUP(lossless_alac_parse_atom(atom, 36u, &alac_cfg) == LOSSLESS_ALAC_OK,
+                      "P0.2 ALAC 24b 65535 atom");
+        /* 23b header (bytes_shifted=1 at bit 21 -> 0x04) + 16b mix(0) + 16b pred(mode=0, den=0,
+         * pb_factor=4 at bit 47 -> byte 5 = 0x01, num_coefs=0) = 55 bits, plus 1 shifted byte
+         * (bits 55..62 = 0xaa -> byte 6 bit 7 = 1, byte 7 = 0x54) -> 8 bytes total. */
+        uint8_t alac_shift[8] = {0x00u, 0x00u, 0x04u, 0x00u, 0x00u, 0x01u, 0x01u, 0x54u};
+        pcm[65534] = pcm_sentinel;
+        shift_buf[0] = shift_sentinel;
+        shift_buf[65534] = shift_sentinel;
+        CHECK_CLEANUP(lossless_alac_decode_packet(&alac_cfg, alac_shift,
+                                                  (uint32_t)sizeof(alac_shift), pcm, NULL,
+                                                  shift_buf, 65535u,
+                                                  &pkt_info) == LOSSLESS_ALAC_NEED_DATA,
+                      "P0.2 ALAC shifted truncated");
+        CHECK_CLEANUP(shift_buf[0] == 0xaau && shift_buf[65534] == shift_sentinel &&
+                          pcm[65534] == pcm_sentinel,
+                      "P0.2 ALAC shifted entered loop and preserved tail sentinel");
+
+    cleanup:
+        free(shift_buf);
+        free(pcm);
+    }
+
+    /* 3. Stereo confirm_frame / find_next_confirmed_frame with invalid args leave budget untouched. */
+    {
+        struct lossless_flac_stream_info info;
+        int32_t left[256];
+        int32_t right[256];
+        uint32_t off = 0u;
+        struct lossless_flac_frame_header hdr;
+        struct lossless_flac_budget budget;
+
+        CHECK(lossless_flac_parse_stream_info(TV_FLAC_16B_STEREO_44K_LPC_SI,
+                                              (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_SI),
+                                              &info) == LOSSLESS_FLAC_OK,
+              "P0.3 parse stereo SI");
+
+        budget.bytes = 4096u;
+        budget.attempts = 5u;
+        CHECK(lossless_flac_confirm_frame(&info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
+                                          (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO),
+                                          &budget, left, NULL, 256u) == LOSSLESS_FLAC_UNSUPPORTED,
+              "P0.3 confirm_frame NULL right plane");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 confirm_frame budget untouched on NULL right");
+
+        CHECK(lossless_flac_confirm_frame(NULL, TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
+                                          (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO),
+                                          &budget, left, right, 256u) == LOSSLESS_FLAC_UNSUPPORTED,
+              "P0.3 confirm_frame NULL info");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 confirm_frame budget untouched on NULL info");
+
+        CHECK(lossless_flac_confirm_frame(&info, NULL, 64u, &budget, left, right, 256u) ==
+                  LOSSLESS_FLAC_UNSUPPORTED,
+              "P0.3 confirm_frame NULL bytes");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 confirm_frame budget untouched on NULL bytes");
+
+        CHECK(lossless_flac_confirm_frame(&info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
+                                          (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO),
+                                          &budget, NULL, right, 256u) == LOSSLESS_FLAC_UNSUPPORTED,
+              "P0.3 confirm_frame NULL left plane");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 confirm_frame budget untouched on NULL left");
+
+        CHECK(lossless_flac_find_next_confirmed_frame(
+                  &info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
+                  (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO), 0u, 0u, UINT64_MAX,
+                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &budget, left, NULL, 256u, &off,
+                  &hdr) == LOSSLESS_FLAC_NEED_DATA,
+              "P0.3 find_next_confirmed_frame NULL right plane");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 find_next_confirmed_frame budget untouched on NULL right");
+
+        CHECK(lossless_flac_find_next_confirmed_frame(
+                  NULL, TV_FLAC_16B_STEREO_44K_LPC_AUDIO,
+                  (uint32_t)sizeof(TV_FLAC_16B_STEREO_44K_LPC_AUDIO), 0u, 0u, UINT64_MAX,
+                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &budget, left, right, 256u, &off,
+                  &hdr) == LOSSLESS_FLAC_NEED_DATA,
+              "P0.3 find_next_confirmed_frame NULL info");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 find_next_confirmed_frame budget untouched on NULL info");
+
+        CHECK(lossless_flac_find_next_confirmed_frame(
+                  &info, NULL, 64u, 0u, 0u, UINT64_MAX, LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY,
+                  &budget, left, right, 256u, &off, &hdr) == LOSSLESS_FLAC_NEED_DATA,
+              "P0.3 find_next_confirmed_frame NULL bytes");
+        CHECK(budget.bytes == 4096u && budget.attempts == 5u,
+              "P0.3 find_next_confirmed_frame budget untouched on NULL bytes");
+    }
+}
+
+static void test_c_api_null_and_limit_checks(void) {
+    struct lossless_flac_stream_info flac_info;
+    struct lossless_flac_frame_header flac_hdr;
+    struct lossless_flac_frame_info flac_frame;
+    struct lossless_flac_budget budget = {4096u, 4u};
+    int32_t left[256];
+    int32_t right[256];
+    uint32_t off = 0u;
+
+    CHECK(lossless_flac_parse_stream_info(TV_FLAC_16B_STEREO_44K_LPC_SI, 34u, NULL) ==
+              LOSSLESS_FLAC_NEED_DATA,
+          "FLAC parse_stream_info NULL out");
+    CHECK(lossless_flac_parse_stream_info(TV_FLAC_16B_STEREO_44K_LPC_SI, 34u, &flac_info) ==
+              LOSSLESS_FLAC_OK,
+          "FLAC parse_stream_info ok");
+
+    CHECK(lossless_flac_parse_frame_header(NULL, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                           &flac_hdr) == LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC parse_frame_header NULL info");
+    CHECK(lossless_flac_parse_frame_header(&flac_info, NULL, 16u, &flac_hdr) ==
+              LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC parse_frame_header NULL bytes");
+    CHECK(lossless_flac_parse_frame_header(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                           NULL) == LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC parse_frame_header NULL out");
+
+    CHECK(lossless_flac_decode_frame(NULL, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, left, right,
+                                     256u, &flac_frame) == LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC decode_frame NULL info");
+    CHECK(lossless_flac_decode_frame(&flac_info, NULL, 16u, left, right, 256u, &flac_frame) ==
+              LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC decode_frame NULL bytes");
+    CHECK(lossless_flac_decode_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, NULL, right,
+                                     256u, &flac_frame) == LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC decode_frame NULL ch0");
+    CHECK(lossless_flac_decode_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, left, right,
+                                     256u, NULL) == LOSSLESS_FLAC_UNSUPPORTED,
+          "FLAC decode_frame NULL out_info");
+
+    CHECK(lossless_flac_find_next_header(NULL, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, 0u, 16u, 0u,
+                                         UINT64_MAX, LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &off,
+                                         &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_header NULL info");
+    CHECK(lossless_flac_find_next_header(&flac_info, NULL, 16u, 0u, 16u, 0u, UINT64_MAX,
+                                         LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &off,
+                                         &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_header NULL bytes");
+    CHECK(lossless_flac_find_next_header(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, 0u, 16u,
+                                         0u, UINT64_MAX, LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, NULL,
+                                         &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_header NULL offset_out");
+    CHECK(lossless_flac_find_next_header(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, 0u, 16u,
+                                         0u, UINT64_MAX, LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &off,
+                                         NULL) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_header NULL header_out");
+
+    CHECK(lossless_flac_confirm_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u, NULL, left,
+                                      right, 256u) == LOSSLESS_FLAC_BUDGET_SPENT,
+          "FLAC confirm_frame NULL budget");
+    CHECK(lossless_flac_find_next_confirmed_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                                  0u, 0u, UINT64_MAX,
+                                                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, NULL, left,
+                                                  right, 256u, &off,
+                                                  &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_confirmed_frame NULL budget");
+    CHECK(lossless_flac_find_next_confirmed_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                                  0u, 0u, UINT64_MAX,
+                                                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &budget,
+                                                  left, right, 0u, &off,
+                                                  &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_confirmed_frame zero capacity");
+    CHECK(lossless_flac_find_next_confirmed_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                                  0u, 0u, UINT64_MAX,
+                                                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &budget,
+                                                  left, right, 256u, NULL,
+                                                  &flac_hdr) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_confirmed_frame NULL offset_out");
+    CHECK(lossless_flac_find_next_confirmed_frame(&flac_info, TV_FLAC_16B_STEREO_44K_LPC_AUDIO, 16u,
+                                                  0u, 0u, UINT64_MAX,
+                                                  LOSSLESS_FLAC_ANY_BLOCKING_STRATEGY, &budget,
+                                                  left, right, 256u, &off,
+                                                  NULL) == LOSSLESS_FLAC_NEED_DATA,
+          "FLAC find_next_confirmed_frame NULL header_out");
+
+    struct lossless_alac_config alac_cfg;
+    struct lossless_alac_packet_info alac_info;
+    uint32_t samples = 0u;
+    uint8_t dummy = 0u;
+    uint32_t shift_buf[256];
+
+    CHECK(lossless_alac_parse_atom(TV_ALAC_AFCONVERT_24B_STEREO_96K_ATOM, 36u, NULL) ==
+              LOSSLESS_ALAC_INVALID_HEADER,
+          "ALAC parse_atom NULL out");
+    CHECK(lossless_alac_parse_atom(TV_ALAC_AFCONVERT_24B_STEREO_96K_ATOM, 36u, &alac_cfg) ==
+              LOSSLESS_ALAC_OK,
+          "ALAC parse_atom 24b stereo ok");
+
+    CHECK(lossless_alac_packet_samples(NULL, &dummy, 1u, &samples) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC packet_samples NULL cfg");
+    CHECK(lossless_alac_packet_samples(&alac_cfg, NULL, 1u, &samples) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC packet_samples NULL payload");
+    CHECK(lossless_alac_packet_samples(&alac_cfg, &dummy, 1u, NULL) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC packet_samples NULL out");
+    CHECK(lossless_alac_packet_samples(&alac_cfg, &dummy, LOSSLESS_ALAC_MAX_PACKET_BYTES + 1u,
+                                       &samples) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC packet_samples exceeds MAX_PACKET_BYTES");
+
+    CHECK(lossless_alac_decode_packet(NULL, &dummy, 1u, left, right, shift_buf, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL cfg");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, NULL, 1u, left, right, shift_buf, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL payload");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, &dummy, 1u, NULL, right, shift_buf, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL ch0");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, &dummy, 1u, left, NULL, shift_buf, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL ch1 for stereo");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, &dummy, 1u, left, right, NULL, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL shift_buf for 24-bit");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, &dummy, 1u, left, right, shift_buf, 4096u, NULL) ==
+              LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet NULL out_info");
+    CHECK(lossless_alac_decode_packet(&alac_cfg, &dummy, LOSSLESS_ALAC_MAX_PACKET_BYTES + 1u, left,
+                                      right, shift_buf, 4096u,
+                                      &alac_info) == LOSSLESS_ALAC_UNSUPPORTED,
+          "ALAC decode_packet exceeds MAX_PACKET_BYTES");
+}
+
 int main(void) {
     test_flac_embedded_vectors();
     test_flac_stream_info_and_large_blocks();
     test_flac_recovery_and_malformed();
     test_alac_embedded_vectors();
     test_alac_config_large_packet_and_bounds();
+    test_p0_regressions();
+    test_c_api_null_and_limit_checks();
 
     if (g_failures != 0) {
         fprintf(stderr, "C API tests FAILED (%d failure(s))\n", g_failures);
         return 1;
     }
+
     printf("All C11 API tests passed.\n");
+
     return 0;
 }

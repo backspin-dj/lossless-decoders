@@ -247,7 +247,7 @@ static inline uint32_t lossless_flac_read(struct lossless_flac_reader *reader, u
 {
     uint32_t value;
 
-    if (count == 0u) {
+    if (count == 0u || reader->status != LOSSLESS_FLAC_OK) {
         return 0u;
     }
     if (reader->bits < count) {
@@ -764,16 +764,28 @@ static uint32_t lossless_flac_read_residual(struct lossless_flac_reader *reader,
         const uint32_t parameter = lossless_flac_read(reader, parameter_bits);
         uint32_t i;
 
+        if (reader->status != LOSSLESS_FLAC_OK) {
+            return reader->status;
+        }
+
         if (parameter == escape) {
             const uint32_t raw_bits = lossless_flac_read(reader, 5u);
 
+            if (reader->status != LOSSLESS_FLAC_OK) {
+                return reader->status;
+            }
             if (raw_bits == 0u) {
                 for (i = 0u; i < count; i++) {
                     residual[i] = 0;
                 }
             } else {
                 for (i = 0u; i < count; i++) {
-                    residual[i] = lossless_flac_read_signed(reader, raw_bits);
+                    const int32_t sample = lossless_flac_read_signed(reader, raw_bits);
+
+                    if (reader->status != LOSSLESS_FLAC_OK) {
+                        return reader->status;
+                    }
+                    residual[i] = sample;
                 }
             }
         } else {
@@ -1070,12 +1082,20 @@ static uint32_t lossless_flac_decode_subframe(struct lossless_flac_reader *reade
     if (type == LOSSLESS_FLAC_SUBFRAME_CONSTANT) {
         const int32_t value = lossless_flac_read_signed(reader, coded_bits);
 
+        if (reader->status != LOSSLESS_FLAC_OK) {
+            return reader->status;
+        }
         for (i = 0u; i < block_size; i++) {
             samples[i] = value;
         }
     } else if (type == LOSSLESS_FLAC_SUBFRAME_VERBATIM) {
         for (i = 0u; i < block_size; i++) {
-            samples[i] = lossless_flac_read_signed(reader, coded_bits);
+            const int32_t sample = lossless_flac_read_signed(reader, coded_bits);
+
+            if (reader->status != LOSSLESS_FLAC_OK) {
+                return reader->status;
+            }
+            samples[i] = sample;
         }
     } else if (type >= LOSSLESS_FLAC_SUBFRAME_FIXED_FIRST && type <= LOSSLESS_FLAC_SUBFRAME_FIXED_LAST) {
         const uint32_t order = type - LOSSLESS_FLAC_SUBFRAME_FIXED_FIRST;
@@ -1315,9 +1335,6 @@ static uint32_t lossless_flac_decode_frame_reading(const struct lossless_flac_st
         return LOSSLESS_FLAC_CORRUPT;
     }
     *bytes_read = reader.byte_pos;
-    if (reader.status != LOSSLESS_FLAC_OK) {
-        return reader.status;
-    }
     body_bytes = lossless_flac_bit_position(&reader) >> 3u;
     if (body_bytes + 2u > reader.limit) {
         return LOSSLESS_FLAC_NEED_DATA;
@@ -1403,6 +1420,10 @@ uint32_t lossless_flac_confirm_frame(const struct lossless_flac_stream_info *inf
     uint32_t bytes_read = 0u;
     uint32_t status;
 
+    if (lossless_flac_check_stream_info(info) != LOSSLESS_FLAC_OK || bytes == NULL || scratch_ch0 == NULL
+        || (info->channels == 2u && scratch_ch1 == NULL)) {
+        return LOSSLESS_FLAC_UNSUPPORTED;
+    }
     if (budget == NULL || budget->attempts == 0u || budget->bytes == 0u) {
         return LOSSLESS_FLAC_BUDGET_SPENT;
     }
@@ -1429,7 +1450,9 @@ uint32_t lossless_flac_find_next_confirmed_frame(const struct lossless_flac_stre
                              : byte_len;
     uint32_t offset = start_offset;
 
-    if (budget == NULL || scratch_ch0 == NULL || buffer_capacity == 0u || offset_out == NULL || header_out == NULL) {
+    if (lossless_flac_check_stream_info(info) != LOSSLESS_FLAC_OK || bytes == NULL || budget == NULL
+        || scratch_ch0 == NULL || (info->channels == 2u && scratch_ch1 == NULL) || buffer_capacity == 0u
+        || offset_out == NULL || header_out == NULL) {
         return LOSSLESS_FLAC_NEED_DATA;
     }
 

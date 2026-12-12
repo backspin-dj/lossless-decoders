@@ -60,6 +60,7 @@ int main(void) {
         fprintf(stderr, "Failed to parse FLAC STREAMINFO\n");
         return 1;
     }
+
     if (lossless_flac_decode_frame(&flac_info, DEMO_FLAC_FRAME, (uint32_t)sizeof(DEMO_FLAC_FRAME),
                                    flac_left, flac_right, 16u, &flac_frame) != LOSSLESS_FLAC_OK) {
         fprintf(stderr, "Failed to decode FLAC frame\n");
@@ -75,6 +76,7 @@ int main(void) {
         fprintf(stderr, "Failed to parse ALAC atom\n");
         return 1;
     }
+
     if (lossless_alac_decode_packet(&alac_cfg, DEMO_ALAC_PACKET, (uint32_t)sizeof(DEMO_ALAC_PACKET),
                                     alac_left, alac_right, NULL, 4096u,
                                     &alac_pkt) != LOSSLESS_ALAC_OK) {
@@ -97,10 +99,13 @@ int main(void) {
             fprintf(stderr, "Mismatch at sample %u\n", (unsigned)i);
             return 1;
         }
+
         if (i < 4u || i + 1u == alac_pkt.samples) {
             printf("  [%2u] L=%6d  R=%6d\n", (unsigned)i, (int)flac_left[i], (int)flac_right[i]);
         }
     }
+
     printf("Bit-exact match verified between FLAC and ALAC.\n");
+
     return 0;
 }

@@ -241,10 +241,11 @@ impl Residual {
         }
     }
 
-    fn write(&self, writer: &mut BitWriter) {
+    fn write(&self, writer: &mut BitWriter, method_override: Option<u32>) {
         let parameter_bits = if self.rice2 { 5 } else { 4 };
         let escape = if self.rice2 { 31 } else { 15 };
-        writer.write(u64::from(self.rice2), 2);
+        let method = method_override.unwrap_or_else(|| u32::from(self.rice2));
+        writer.write(u64::from(method), 2);
         writer.write(u64::from(self.partition_order), 4);
         for partition in &self.partitions {
             match partition {
@@ -304,7 +305,9 @@ pub(crate) enum Prediction {
 #[derive(Clone, Debug)]
 pub(crate) struct Subframe {
     pub(crate) bits: u32,
+    pub(crate) zero_bit: bool,
     pub(crate) wasted_bits: u32,
+    pub(crate) residual_method_override: Option<u32>,
     pub(crate) prediction: Prediction,
 }
 
@@ -312,7 +315,9 @@ impl Subframe {
     pub(crate) fn new(bits: u32, prediction: Prediction) -> Self {
         Self {
             bits,
+            zero_bit: false,
             wasted_bits: 0,
+            residual_method_override: None,
             prediction,
         }
     }
@@ -365,7 +370,7 @@ impl Subframe {
             Prediction::Lpc { coefficients, .. } => 31 + coefficients.len() as u32,
             Prediction::RawType(kind) => *kind,
         };
-        writer.write(0, 1);
+        writer.write(u64::from(self.zero_bit), 1);
         writer.write(u64::from(kind), 6);
         if self.wasted_bits == 0 {
             writer.write(0, 1);
@@ -386,7 +391,7 @@ impl Subframe {
                 for &value in warmup {
                     writer.write_signed(value, coded_bits);
                 }
-                residual.write(writer);
+                residual.write(writer, self.residual_method_override);
             }
             Prediction::Lpc {
                 precision,
@@ -403,7 +408,7 @@ impl Subframe {
                 for &coefficient in coefficients {
                     writer.write_signed(coefficient, *precision);
                 }
-                residual.write(writer);
+                residual.write(writer, self.residual_method_override);
             }
             Prediction::RawType(_) => {}
         }

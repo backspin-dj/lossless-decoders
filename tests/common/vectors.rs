@@ -15,7 +15,7 @@
 use super::alac_stream::AlacCaf;
 use super::ffmpeg::EncodedFlac;
 
-const VECTORS_HEADER: &str = include_str!("../../tests/fixtures/test_vectors.h");
+const VECTORS_HEADER: &str = include_str!("../fixtures/test_vectors.h");
 
 /// Bytes of the `alac` atom's header (size, type, version and flags) before its 24-byte config.
 const ALAC_ATOM_HEADER_BYTES: usize = 12;

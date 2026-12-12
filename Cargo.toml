@@ -18,11 +18,17 @@ include = [
     "include/**/*",
     "src/**/*",
     "rust/**/*",
+    "tests/*.rs",
+    "tests/common/**/*",
     "tests/fixtures/test_vectors.h",
 ]
 
 [lib]
 path = "rust/lib.rs"
+
+[features]
+default = ["alloc"]
+alloc = []
 
 [build-dependencies]
 cc = "1.5.1"

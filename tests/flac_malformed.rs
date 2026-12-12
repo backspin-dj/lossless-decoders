@@ -5,16 +5,21 @@
 //! out-of-range fields, truncation at every byte, recovery scanning, budget limits, and a
 //! deterministic mutation sweep. All tests run without external binaries under signed-overflow,
 //! divide-by-zero, and shift sanitizer traps.
+#![cfg(feature = "alloc")]
 #![deny(unsafe_code)]
 
-use crate::test_support::ffmpeg::EncodedFlac;
-use crate::test_support::frame_builder::{
-    FrameSpec, HeaderSpec, Partition, Prediction, Residual, Subframe, coded_number, crc8, crc16,
-    fixed_prediction, fixed_residual, stream_info_bytes,
+mod common;
+
+use backspin_lossless_decoders::{
+    BlockingStrategy, FlacBudget, FlacDecoder, FlacError, FlacPlanes, FlacStreamInfo,
 };
-use crate::test_support::signal::XorShift32;
-use crate::test_support::vectors::FLAC_24B_STEREO_48K_4FRAMES;
-use crate::{BlockingStrategy, FlacBudget, FlacDecoder, FlacError, FlacPlanes, FlacStreamInfo};
+use common::ffmpeg::EncodedFlac;
+use common::frame_builder::{
+    BitWriter, FrameSpec, HeaderSpec, Partition, Prediction, Residual, Subframe, coded_number,
+    crc8, crc16, fixed_prediction, fixed_residual, stream_info_bytes,
+};
+use common::signal::XorShift32;
+use common::vectors::FLAC_24B_STEREO_48K_4FRAMES;
 
 const INDEPENDENT_STEREO: u8 = 1;
 const LEFT_SIDE: u8 = 8;
@@ -1310,4 +1315,322 @@ fn should_confirm_the_next_frame_when_a_fast_rice_run_leaves_a_tight_budget() {
     // Assert
     assert_eq!((bad.len(), good.len()), (14, 14));
     assert_eq!(next.map(|(offset, _)| offset), Some(14));
+}
+
+#[test]
+fn should_preserve_corrupt_when_rice2_unary_overflows_near_eof() {
+    let info = stream(1, 24, 64);
+    let mut decoder = FlacDecoder::new(info);
+
+    // Case 1: Rice2 k=30 (max_quotient=3), quotient=4 (4 zeros + stop bit) with fewer than 30
+    // remainder bits left before EOF.
+    let mut terminated = BitWriter::default();
+    terminated.write_bytes(&HeaderSpec::new(16, MONO).bytes());
+    terminated.write(0, 1); // zero_bit
+    terminated.write(8, 6); // FIXED order 0
+    terminated.write(0, 1); // no wasted bits
+    terminated.write(1, 2); // Rice2
+    terminated.write(0, 4); // partition_order = 0
+    terminated.write(30, 5); // parameter = 30 -> max_quotient = 3
+    terminated.write_unary(4); // quotient = 4 > 3 (CORRUPT)
+    terminated.pad_to_byte(false); // leaves only 5 bits (< 30) before EOF
+
+    // Case 2: Rice2 k=30, 8 zero bits running straight into EOF with no stop bit.
+    let mut unterminated = BitWriter::default();
+    unterminated.write_bytes(&HeaderSpec::new(16, MONO).bytes());
+    unterminated.write(0, 1);
+    unterminated.write(8, 6); // FIXED order 0
+    unterminated.write(0, 1);
+    unterminated.write(1, 2); // Rice2
+    unterminated.write(0, 4); // partition_order = 0
+    unterminated.write(30, 5); // parameter = 30 -> max_quotient = 3
+    unterminated.write(0, 8); // 8 zeros > 3 straight at EOF
+    unterminated.pad_to_byte(false);
+
+    let terminated_result = decoder.decode_frame(&terminated.into_bytes());
+    let unterminated_result = decoder.decode_frame(&unterminated.into_bytes());
+
+    assert_eq!(terminated_result, Err(FlacError::Corrupt));
+    assert_eq!(unterminated_result, Err(FlacError::Corrupt));
+}
+
+#[test]
+fn should_exit_early_without_clobbering_tail_on_truncated_65535_sample_flac_frames() {
+    const SENTINEL: i32 = 0x5a5a_5a5a;
+
+    let info = FlacStreamInfo::parse(&stream_info_bytes(65_535, 65_535, 48_000, 1, 16, 65_535))
+        .expect("valid 65,535-sample STREAMINFO");
+    let header_bytes = HeaderSpec::new(65_535, MONO).bytes();
+
+    // 1. CONSTANT truncated inside the 16-bit constant sample.
+    let mut constant = header_bytes.clone();
+    constant.extend_from_slice(&[0x00, 0x12]);
+
+    // 2. VERBATIM truncated after 2 samples.
+    let mut verbatim = header_bytes.clone();
+    verbatim.extend_from_slice(&[0x02, 0x00, 0x01, 0x00, 0x02]);
+
+    // 3. ESCAPE truncated before its 5-bit raw_bits field completes (would otherwise read raw_bits=0
+    // and zero-fill all 65,535 samples). Using wasted_bits=2 (2 unary bits) puts the end of the
+    // 4-bit escape parameter at bit offset 20, leaving only 4 bits (< 5) before the byte boundary.
+    let mut escape_hdr = BitWriter::default();
+    escape_hdr.write_bytes(&header_bytes);
+    escape_hdr.write(0, 1);
+    escape_hdr.write(8, 6); // FIXED order 0
+    escape_hdr.write(1, 1); // has_wasted = 1
+    escape_hdr.write_unary(1); // wasted = 2 (2 bits -> bit 10)
+    escape_hdr.write(0, 2); // Rice (bit 12)
+    escape_hdr.write(0, 4); // partition_order = 0 (bit 16)
+    escape_hdr.write(15, 4); // escape (bit 20)
+    escape_hdr.pad_to_byte(false); // only 4 bits left (< 5 bits for raw_bits)
+
+    // 4. ESCAPE with raw_bits=16 truncated after 2 residual values.
+    let mut escape_body = BitWriter::default();
+    escape_body.write_bytes(&header_bytes);
+    escape_body.write(0, 1);
+    escape_body.write(8, 6); // FIXED order 0
+    escape_body.write(0, 1);
+    escape_body.write(0, 2); // Rice
+    escape_body.write(0, 4); // partition_order = 0
+    escape_body.write(15, 4); // escape
+    escape_body.write(16, 5); // raw_bits = 16
+    escape_body.write_signed(10, 16);
+    escape_body.write_signed(-20, 16);
+    escape_body.pad_to_byte(false);
+
+    let cases: [(&str, Vec<u8>, bool); 4] = [
+        ("truncated CONSTANT", constant, true),
+        ("truncated VERBATIM", verbatim, false),
+        ("truncated ESCAPE raw_bits", escape_hdr.into_bytes(), true),
+        ("truncated ESCAPE body", escape_body.into_bytes(), false),
+    ];
+
+    for (name, bytes, expect_head_untouched) in cases {
+        let mut left = vec![SENTINEL; 65_535];
+
+        let result = info.decode_frame_into(
+            &bytes,
+            FlacPlanes {
+                left: &mut left,
+                right: None,
+            },
+        );
+
+        assert_eq!(result, Err(FlacError::NeedData), "{name}");
+        assert_eq!(left[65_534], SENTINEL, "{name}: tail sentinel clobbered");
+
+        if expect_head_untouched {
+            assert_eq!(left[0], SENTINEL, "{name}: head sentinel clobbered");
+        }
+    }
+}
+
+#[test]
+fn should_leave_budget_untouched_when_confirm_or_scan_misses_stereo_right_plane() {
+    let info = stream(2, 16, 64);
+    let (valid, _, _) = valid_stereo_frame();
+    let frame_bytes = valid.build();
+    let mut left = vec![0_i32; 64];
+
+    let mut confirm_budget = FlacBudget::with_limits(4096, 5);
+    let confirm_result = info.confirm_frame_with(
+        &frame_bytes,
+        &mut confirm_budget,
+        FlacPlanes {
+            left: &mut left,
+            right: None,
+        },
+    );
+
+    let mut scan_budget = FlacBudget::with_limits(4096, 5);
+    let scan_result = info.find_next_confirmed_frame_with(
+        &frame_bytes,
+        0,
+        0..=u64::MAX,
+        None,
+        &mut scan_budget,
+        FlacPlanes {
+            left: &mut left,
+            right: None,
+        },
+    );
+
+    assert_eq!(confirm_result, Err(FlacError::Unsupported));
+    assert_eq!(confirm_budget, FlacBudget::with_limits(4096, 5));
+    assert_eq!(scan_result, None);
+    assert_eq!(scan_budget, FlacBudget::with_limits(4096, 5));
+}
+
+#[test]
+fn should_confirm_and_scan_with_caller_owned_planes_and_explicit_budget_limits() {
+    let (encoded, offsets) = real_stream();
+    let info = encoded.stream_info();
+    let block = usize::from(info.max_block_size());
+    let frame_0 = &encoded.audio[offsets[0]..offsets[1]];
+    let mut left = vec![0_i32; block];
+    let mut right = vec![0_i32; block];
+
+    // FlacBudget::with_limits + FlacStreamInfo::confirm_frame_with
+    let mut budget = FlacBudget::with_limits(frame_0.len() as u32, 1);
+    let confirmed = info.confirm_frame_with(
+        frame_0,
+        &mut budget,
+        FlacPlanes {
+            left: &mut left,
+            right: Some(&mut right),
+        },
+    );
+    let exhausted = info.confirm_frame_with(
+        frame_0,
+        &mut budget,
+        FlacPlanes {
+            left: &mut left,
+            right: Some(&mut right),
+        },
+    );
+
+    assert_eq!(confirmed, Ok(()));
+    assert_eq!(budget.attempts(), 0);
+    assert_eq!(budget.bytes(), 0);
+    assert_eq!(exhausted, Err(FlacError::BudgetSpent));
+
+    // FlacStreamInfo::find_next_confirmed_frame_with skipping a false sync
+    let mut damaged = encoded.audio.clone();
+    damaged[offsets[1] + 20] ^= 0x80;
+    let mut scan_budget = FlacBudget::with_limits(65_536, 4);
+    let found = info.find_next_confirmed_frame_with(
+        &damaged,
+        offsets[1] + 1,
+        0..=u64::MAX,
+        Some(BlockingStrategy::Fixed),
+        &mut scan_budget,
+        FlacPlanes {
+            left: &mut left,
+            right: Some(&mut right),
+        },
+    );
+
+    assert_eq!(
+        found.map(|(offset, header)| (offset, header.starting_sample)),
+        Some((offsets[2], 2 * block as u64))
+    );
+    assert!(scan_budget.attempts() < 4);
+
+    // FlacDecoder::with_capacity enforces its capped capacity without touching planes
+    let mut capped = FlacDecoder::with_capacity(info, block - 1);
+    let mut exact = FlacDecoder::with_capacity(info, block);
+
+    assert_eq!(capped.stream_info(), &info);
+    assert_eq!(capped.capacity(), block - 1);
+    assert_eq!(capped.decode_frame(frame_0), Err(FlacError::BufferTooSmall));
+    assert!(capped.left_plane().iter().all(|&sample| sample == 0));
+    assert_eq!(exact.decode_frame(frame_0).map(|f| f.block_size), Ok(block));
+}
+
+#[test]
+fn should_reject_nonzero_subframe_zero_bit_and_reserved_residual_methods() {
+    let samples = tone(32, 16, 0.1);
+    let mut decoder = FlacDecoder::new(stream(1, 16, 64));
+
+    let mut bad_zero_bit = Subframe::new(16, Prediction::Constant(42));
+    bad_zero_bit.zero_bit = true;
+    let zero_bit_frame = FrameSpec::new(HeaderSpec::new(32, MONO), vec![bad_zero_bit]).build();
+
+    let mut fixed_m2 = Subframe::fixed(16, &samples, 1, 6);
+    fixed_m2.residual_method_override = Some(2);
+    let fixed_m2_frame = FrameSpec::new(HeaderSpec::new(32, MONO), vec![fixed_m2]).build();
+
+    let mut fixed_m3 = Subframe::fixed(16, &samples, 1, 6);
+    fixed_m3.residual_method_override = Some(3);
+    let fixed_m3_frame = FrameSpec::new(HeaderSpec::new(32, MONO), vec![fixed_m3]).build();
+
+    let mut lpc_m2 = Subframe::lpc(16, &samples, &[1], 8, 0, 6);
+    lpc_m2.residual_method_override = Some(2);
+    let lpc_m2_frame = FrameSpec::new(HeaderSpec::new(32, MONO), vec![lpc_m2]).build();
+
+    let mut lpc_m3 = Subframe::lpc(16, &samples, &[1], 8, 0, 6);
+    lpc_m3.residual_method_override = Some(3);
+    let lpc_m3_frame = FrameSpec::new(HeaderSpec::new(32, MONO), vec![lpc_m3]).build();
+
+    assert_eq!(
+        decoder.decode_frame(&zero_bit_frame),
+        Err(FlacError::Corrupt)
+    );
+    assert_eq!(
+        decoder.decode_frame(&fixed_m2_frame),
+        Err(FlacError::Unsupported)
+    );
+    assert_eq!(
+        decoder.decode_frame(&fixed_m3_frame),
+        Err(FlacError::Unsupported)
+    );
+    assert_eq!(
+        decoder.decode_frame(&lpc_m2_frame),
+        Err(FlacError::Unsupported)
+    );
+    assert_eq!(
+        decoder.decode_frame(&lpc_m3_frame),
+        Err(FlacError::Unsupported)
+    );
+}
+
+#[test]
+fn should_decode_wasted_bits_up_to_bits_minus_one_and_single_sample_blocks() {
+    // 1. wasted_bits == bits - 1 leaves 1 coded bit (values 0 and -1 -> 0 and -2^(bits-1)).
+    for bits in [16_u8, 24] {
+        let mut decoder = FlacDecoder::new(stream(1, bits, 64));
+        let coded = vec![0_i64, -1, -1, 0, -1, 0, 0, -1, 0, -1, 0, 0, -1, -1, 0, 0];
+        let mut subframe = Subframe::new(u32::from(bits), Prediction::Verbatim(coded.clone()));
+        subframe.wasted_bits = u32::from(bits - 1);
+        let frame = FrameSpec::new(HeaderSpec::new(16, MONO), vec![subframe]).build();
+
+        let decoded_info = decoder
+            .decode_frame(&frame)
+            .expect("wasted == bits - 1 is valid");
+        let expected: Vec<i64> = coded.iter().map(|&v| v << (bits - 1)).collect();
+
+        assert_eq!(decoded_info.block_size, 16);
+        assert_eq!(decoded(&decoder, 16).0, expected);
+    }
+
+    // 2. Single-sample final blocks (block_size == 1) across valid predictors.
+    let mut decoder = FlacDecoder::new(stream(1, 16, 64));
+    let sample = -12_345_i64;
+    let valid_single = [
+        ("CONSTANT", Subframe::new(16, Prediction::Constant(sample))),
+        (
+            "VERBATIM",
+            Subframe::new(16, Prediction::Verbatim(vec![sample])),
+        ),
+        ("FIXED order 0", Subframe::fixed(16, &[sample], 0, 12)),
+        ("FIXED order 1", Subframe::fixed(16, &[sample], 1, 0)),
+        ("LPC order 1", Subframe::lpc(16, &[sample], &[1], 8, 0, 0)),
+    ];
+
+    for (name, subframe) in valid_single {
+        let frame = FrameSpec::new(HeaderSpec::new(1, MONO), vec![subframe]).build();
+
+        let info = decoder
+            .decode_frame(&frame)
+            .unwrap_or_else(|err| panic!("block_size=1 {name} failed: {err:?}"));
+
+        assert_eq!(info.block_size, 1, "{name}");
+        assert_eq!(decoder.left_plane()[0], sample as i32, "{name}");
+    }
+
+    // FIXED order 2 exceeds block_size == 1 and must fail as Corrupt.
+    let too_long = FrameSpec::new(
+        HeaderSpec::new(1, MONO),
+        vec![Subframe::new(
+            16,
+            Prediction::Fixed {
+                order: 2,
+                warmup: vec![0, 0],
+                residual: Residual::rice(Vec::new(), 0),
+            },
+        )],
+    )
+    .build();
+
+    assert_eq!(decoder.decode_frame(&too_long), Err(FlacError::Corrupt));
 }
