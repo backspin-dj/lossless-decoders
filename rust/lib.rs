@@ -61,6 +61,7 @@
 //! ```
 
 #![no_std]
+#![deny(missing_docs)]
 #![expect(
     unsafe_code,
     reason = "Safe wrappers delegating validated buffers to the C11 FLAC and ALAC decoder entry points"
